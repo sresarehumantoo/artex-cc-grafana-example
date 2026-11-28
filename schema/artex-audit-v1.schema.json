@@ -308,6 +308,11 @@
       "type": "integer",
       "minimum": 0
     },
+    "artex.prompt.hmac": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Keyed HMAC-SHA256 of the prompt; never the prompt."
+    },
     "security_rule.name": {
       "$ref": "#/$defs/rule",
       "description": "Detector code."
@@ -492,7 +497,8 @@
           "gen_ai.operation.name",
           "gen_ai.request.model",
           "server.address",
-          "http.response.status_code"
+          "http.response.status_code",
+          "artex.prompt.hmac"
         ],
         "properties": {
           "gen_ai.operation.name": {

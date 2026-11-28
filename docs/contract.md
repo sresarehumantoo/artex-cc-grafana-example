@@ -86,6 +86,7 @@ on OTLP they are resource attributes and never repeated on the record.
 | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | Model requests. |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` | Input tokens include the cached ones, as the GenAI conventions ask. |
 | `artex.time_to_first_token_ns` | Model requests. |
+| `artex.prompt.hmac` | Model requests. Keyed HMAC-SHA256 of the prompt; prompts are never exported in clear by default. |
 | `security_rule.name`, `security_rule.description`, `security_rule.category`, `security_rule.version`, `security_rule.reference` | Alerts. `name` is the detector code (table below); version and reference are optional. |
 | `artex.alert.severity` | Alerts. `info`, `notice`, `warning`, `high` or `critical`, after correlation. |
 | `artex.subject_event_id` | Alerts. The `log.record.uid` of the record that triggered it. |

@@ -284,6 +284,7 @@ def model_request_event(em, ts, ctx, *, model, status, duration_ms, ttft_ms, inp
         "gen_ai.provider.name": "anthropic",
         "gen_ai.operation.name": "chat",
         "gen_ai.request.model": model,
+        "artex.prompt.hmac": keyed_hash(f"prompt:{ttft_ms}:{input_tokens}"),
     })
     if ok:
         ev.update({
