@@ -147,6 +147,28 @@ class Workload:
                                      subject=ev))
         return out
 
+    def hook(self, ts, ctx):
+        """A PreToolUse hook: mostly plain requests, some raw network tools, a few out-of-scope hosts."""
+        rng = self.rng
+        scheme, host, port = rng.choice(TARGETS)
+        roll = rng.random()
+        if roll < 0.05:
+            tool, cmd = rng.choice([("nmap", f"nmap -sV --top-ports 1000 {host}"), ("nc", f"nc -zv {host} 22"),
+                                    ("dig", f"dig axfr example.com @{host}")])
+            ev = a.hook_event(self.em, ts, ctx, hook="PreToolUse", tool="Bash", decision="allow",
+                              command=cmd, dest_host=host, signals=["cmd.net"])
+            return [ev, a.alert_event(self.em, ts, ctx, rule_id="cmd.net",
+                                      reason=f"raw network tool {tool} against {host}", subject=ev)]
+        if roll < 0.075:
+            stray = rng.choice(["intranet.example.org", "sso.example.org", "198.51.100.23"])
+            ev = a.hook_event(self.em, ts, ctx, hook="PreToolUse", tool="Bash", decision="deny",
+                              command=f"curl -s https://{stray}/", dest_host=stray, signals=["scope.out"])
+            return [ev, a.alert_event(self.em, ts, ctx, rule_id="scope.out", policy_action="block",
+                                      reason=f"Bash command names {stray}, which is not in the scope of {TASK_ID}",
+                                      subject=ev)]
+        return [a.hook_event(self.em, ts, ctx, hook="PreToolUse", tool=rng.choice(["Bash", "Bash", "WebFetch"]),
+                             decision="allow", command=f"curl -s {scheme}://{host}/ {rng.random()}", dest_host=host)]
+
     def turn(self, ts, force=None):
         """One agent turn: a model request plus the tool calls and requests it causes."""
         rng = self.rng
@@ -178,10 +200,7 @@ class Workload:
 
         if rng.random() < 0.35:
             t += timedelta(milliseconds=rng.randint(20, 300))
-            scheme, host, port = rng.choice(TARGETS)
-            out.append(a.hook_event(
-                self.em, t, ctx, hook="PreToolUse", tool=rng.choice(["Bash", "Bash", "WebFetch"]),
-                decision="allow", command=f"curl -s {scheme}://{host}/ {rng.random()}", dest_host=host))
+            out.extend(self.hook(t, ctx))
 
         burst = rng.choices([0, 1, 3, 8, 20], weights=[3, 4, 4, 2, 1])[0]
         for _ in range(burst):
