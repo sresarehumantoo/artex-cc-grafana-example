@@ -313,7 +313,10 @@ def main():
         args.fixtures = None
         args.backfill = None
     writer = Writer(args.out, args.rotate_bytes)
-    if args.metrics:
+    # With a metrics backfill, Prometheus gets the history from the backfill file;
+    # scraping while it is being synthesized would show it as one huge burst.
+    serve_late = bool(args.backfill and args.metrics_backfill)
+    if args.metrics and not serve_late:
         serve_metrics(args.metrics, writer.metrics)
     time.sleep(args.start_delay)
     now = a.now()
@@ -332,6 +335,8 @@ def main():
             synth.snap_every = None
             writer.metrics.write_openmetrics(args.metrics_backfill)
             print(f"backfill: wrote metrics history to {args.metrics_backfill}", flush=True)
+    if args.metrics and serve_late:
+        serve_metrics(args.metrics, writer.metrics)
     if not args.live:
         if args.metrics:
             signal.sigwait({signal.SIGINT, signal.SIGTERM})
