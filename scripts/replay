@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Write draft artex.audit/v1 events into an audit directory, the way ARTEX would.
+
+Modes (combinable, run in this order):
+  --fixtures DIR   copy the golden fixtures, shifted so the last event is now
+  --backfill DUR   synthesize history ending now (for example 6h)
+  --live           keep synthesizing in real time until stopped
+
+It also serves ARTEX's planned Prometheus metrics with --metrics ADDR, and
+rotates files the way the contract says (rename, then reopen) with
+--rotate-bytes N.
+"""
+
+import argparse
+import json
+import os
+import random
+import re
+import signal
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import artex_audit as a  # noqa: E402
+import metric_names as mn  # noqa: E402
+import workload as w  # noqa: E402
+
+
+class Writer:
+    def __init__(self, directory, rotate_bytes):
+        self.dir = directory
+        self.rotate_bytes = rotate_bytes
+        self.fds = {}
+        self.lock = threading.Lock()
+        self.metrics = Metrics()
+        os.makedirs(directory, exist_ok=True)
+        for s in a.STREAMS:
+            self._open(s)
+
+    def _path(self, stream):
+        return os.path.join(self.dir, f"{stream}.jsonl")
+
+    def _open(self, stream):
+        self.fds[stream] = os.open(self._path(stream), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+
+    def _rotate(self, stream):
+        os.close(self.fds[stream])
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        os.rename(self._path(stream), f"{self._path(stream)}.{stamp}")
+        self._open(stream)
+
+    def write(self, stream, ev):
+        line = (json.dumps(ev, separators=(",", ":")) + "\n").encode()
+        with self.lock:
+            if self.rotate_bytes and os.fstat(self.fds[stream]).st_size + len(line) > self.rotate_bytes:
+                self._rotate(stream)
+            os.write(self.fds[stream], line)
+            self.metrics.observe(ev)
+
+
+class Metrics:
+    """ARTEX's planned metrics, derived from the events written plus simulated gauges."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.values = {}
+        self.hist = {}
+        self.rng = random.Random(7)
+        self.inc("build_info", {"service_version": "0.9.0", "artex_schema_version": a.SCHEMA_VERSION}, 1)
+        for s in a.STREAMS:
+            self.inc("audit_dropped", {"artex_stream": s, "error_type": "queue_full"}, 0)
+            self.inc("audit_write_errors", {"artex_stream": s}, 0)
+
+    def inc(self, key, labels, v=1):
+        k = (key, tuple(sorted(labels.items())))
+        with self.lock:
+            self.values[k] = self.values.get(k, 0) + v
+
+    def set(self, key, labels, v):
+        with self.lock:
+            self.values[(key, tuple(sorted(labels.items())))] = v
+
+    def observe_hist(self, key, labels, v):
+        k = (key, tuple(sorted(labels.items())))
+        bounds = mn.BUCKETS[mn.METRICS[key][2]]
+        with self.lock:
+            h = self.hist.setdefault(k, [[0] * len(bounds), 0, 0.0])
+            for i, b in enumerate(bounds):
+                if v <= b:
+                    h[0][i] += 1
+            h[1] += 1
+            h[2] += v
+
+    def observe(self, ev):
+        e, x = ev["event"], ev["artex"]
+        self.inc("audit_events", {"artex_stream": x["stream"], "event_action": e["action"]})
+        dur = e.get("duration", 0) / 1e9
+        if e["action"] == "http":
+            cls = x["destination_class"]
+            self.inc("egress_requests", {"artex_destination_class": cls,
+                                         "artex_in_scope": str(x["in_scope"]).lower(),
+                                         "artex_policy_action": x["policy_action"]})
+            self.observe_hist("proxy_duration", {"artex_destination_class": cls}, dur)
+            self.inc("proxy_bytes", {"network_io_direction": "transmit"}, ev["http"]["request"]["body"]["size"] + 400)
+            self.inc("proxy_bytes", {"network_io_direction": "receive"}, ev["http"]["response"]["body"]["size"] + 300)
+            self.inc("export_records", {"artex_exporter": "otlp", "event_outcome": "success"})
+        elif e["action"] == "tunnel":
+            self.inc("proxy_tunnels", {"artex_tunnel_reason": x["tunnel"]["reason"]})
+        elif e["action"] == "alert":
+            self.inc("egress_alerts", {"rule_id": ev["rule"]["id"], "severity_text": ev["severity_text"]})
+            self.inc("export_records", {"artex_exporter": "webhook", "event_outcome": "success"})
+        elif e["action"] == "tool_call":
+            tool = ev["gen_ai"]["tool"]["name"]
+            self.inc("mcp_calls", {"gen_ai_tool_name": tool, "event_outcome": e["outcome"]})
+            self.observe_hist("mcp_duration", {"gen_ai_tool_name": tool}, dur)
+            if tool == "start_intent":
+                self.inc("intent_transitions", {"artex_intent_state": "claimed"})
+            elif tool == "record_finding":
+                self.inc("intent_transitions", {"artex_intent_state": "done"})
+            op = "SELECT" if not x["tool"]["mutating"] else self.rng.choice(["INSERT", "UPDATE"])
+            self.observe_hist("store_duration", {"db_operation_name": op}, self.rng.lognormvariate(-5.5, 0.8))
+        elif e["action"] == "llm_request":
+            model = ev["gen_ai"]["request"]["model"]
+            err = ev.get("error", {}).get("type", "")
+            self.observe_hist("genai_duration", {"gen_ai_request_model": model, "error_type": err}, dur)
+            for typ, v in ev["gen_ai"].get("usage", {}).items():
+                self.observe_hist("genai_tokens", {"gen_ai_request_model": model,
+                                                   "gen_ai_token_type": typ.replace("_tokens", "")}, v)
+        elif e["action"] == "heartbeat":
+            self.tick(parse_ts(ev["timestamp"]))
+
+    def tick(self, ts):
+        level = w.activity(ts)
+        r = self.rng
+        self.set("proxy_connections", {}, int(level * 14 + r.randint(0, 4)))
+        self.set("mcp_sessions", {}, 5 + (1 if r.random() < 0.3 else 0))
+        self.set("runner_active", {}, max(1, int(level * 3)))
+        for state, base in (("open", 9), ("claimed", 4), ("blocked", 1), ("done", 0)):
+            self.set("intents", {"artex_intent_state": state}, max(0, int(base * level + r.randint(-1, 2))))
+        self.set("store_connections", {"db_client_connection_state": "used"}, int(2 + level * 5))
+        self.set("store_connections", {"db_client_connection_state": "idle"}, int(8 - level * 3))
+        self.set("export_queue", {"artex_exporter": "otlp"}, int(r.expovariate(1 / (20 * level))))
+        self.set("export_queue", {"artex_exporter": "webhook"}, 0)
+        if r.random() < 0.05:
+            self.inc("intent_lease_expired", {})
+        if r.random() < 0.15:
+            self.inc("runner_exits", {"artex_exit_reason": r.choices(["completed", "error", "killed"], [90, 8, 2])[0]})
+        if r.random() < 0.02:
+            self.inc("export_records", {"artex_exporter": "otlp", "event_outcome": "failure"}, r.randint(1, 30))
+
+    def render(self):
+        out = []
+        with self.lock:
+            values = dict(self.values)
+            hist = {k: (list(v[0]), v[1], v[2]) for k, v in self.hist.items()}
+        for key, (_, kind, unit, name, _, help_) in mn.METRICS.items():
+            out.append(f"# HELP {name} {help_}")
+            ptype = {"counter": "counter", "histogram": "histogram"}.get(kind, "gauge")
+            out.append(f"# TYPE {name} {ptype}")
+            for (k, lbl), v in sorted(values.items()):
+                if k == key:
+                    out.append(f"{name}{_labels(lbl)} {v}")
+            for (k, lbl), (counts, n, total) in sorted(hist.items()):
+                if k != key:
+                    continue
+                for b, c in zip(mn.BUCKETS[unit], counts):
+                    out.append(f"{name}_bucket{_labels(lbl + (('le', str(b)),))} {c}")
+                out.append(f"{name}_bucket{_labels(lbl + (('le', '+Inf'),))} {n}")
+                out.append(f"{name}_sum{_labels(lbl)} {total}")
+                out.append(f"{name}_count{_labels(lbl)} {n}")
+        return "\n".join(out) + "\n"
+
+
+def _labels(pairs):
+    if not pairs:
+        return ""
+    return "{" + ",".join(f'{k}="{v}"' for k, v in pairs) + "}"
+
+
+def serve_metrics(addr, metrics):
+    host, _, port = addr.rpartition(":")
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/metrics":
+                self.send_error(404)
+                return
+            body = metrics.render().encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def parse_duration(s):
+    m = re.fullmatch(r"(\d+)([smhd])", s)
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad duration {s!r}")
+    return timedelta(seconds=int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)])
+
+
+def parse_ts(s):
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+
+
+def replay_fixtures(writer, directory, end):
+    events = []
+    for s in a.STREAMS:
+        with open(os.path.join(directory, f"{s}.jsonl")) as f:
+            events += [(s, json.loads(line)) for line in f if line.strip()]
+    last = max(parse_ts(ev["timestamp"]) for _, ev in events)
+    shift = end - last
+    events.sort(key=lambda p: p[1]["timestamp"])
+    for s, ev in events:
+        ev["timestamp"] = a.iso(parse_ts(ev["timestamp"]) + shift)
+        writer.write(s, ev)
+    return len(events)
+
+
+class Synth:
+    def __init__(self, writer, rate, seed, start):
+        self.writer = writer
+        self.rate = rate
+        self.rng = random.Random(seed)
+        self.em = a.Emitter(a.default_instance_id(), "0.9.0", self.rng)
+        self.wl = w.Workload(self.em, self.rng)
+        self.start = start
+        self.next_hb = start
+        self.t = start
+
+    def run_until(self, t1):
+        n = 0
+        while self.t < t1:
+            while self.next_hb <= self.t:
+                for s in a.STREAMS:
+                    self.writer.write(s, a.heartbeat_event(
+                        self.em, self.next_hb, s, uptime_s=int((self.next_hb - self.start).total_seconds())))
+                self.next_hb += timedelta(seconds=60)
+            for s, ev in self.wl.turn(self.t):
+                self.writer.write(s, ev)
+                n += 1
+            per_s = self.rate / 60 * w.activity(self.t)
+            self.t += timedelta(seconds=self.rng.expovariate(per_s))
+        return n
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--out", default=os.environ.get("ARTEX_AUDIT_DIR", "./audit"))
+    p.add_argument("--fixtures")
+    p.add_argument("--backfill", type=parse_duration)
+    p.add_argument("--live", action="store_true")
+    p.add_argument("--rate", type=float, default=6.0, help="agent turns per minute at average activity")
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--metrics", help="listen address for /metrics, for example :9464")
+    p.add_argument("--rotate-bytes", type=int, default=0)
+    args = p.parse_args()
+
+    writer = Writer(args.out, args.rotate_bytes)
+    if args.metrics:
+        serve_metrics(args.metrics, writer.metrics)
+    now = a.now()
+    if args.fixtures:
+        n = replay_fixtures(writer, args.fixtures, now - (args.backfill or timedelta(0)))
+        print(f"fixtures: wrote {n} events", flush=True)
+
+    synth = Synth(writer, args.rate, args.seed, now - (args.backfill or timedelta(0)))
+    if args.backfill:
+        n = synth.run_until(now)
+        print(f"backfill: wrote {n} events over {args.backfill}", flush=True)
+    if not args.live:
+        if args.metrics:
+            signal.sigwait({signal.SIGINT, signal.SIGTERM})
+        return
+    print("live: writing events, Ctrl-C to stop", flush=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    synth.t = max(synth.t, a.now())
+    synth.next_hb = max(synth.next_hb, synth.t)
+    try:
+        while True:
+            time.sleep(1)
+            synth.run_until(a.now())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
