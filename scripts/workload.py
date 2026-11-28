@@ -59,9 +59,9 @@ EXFIL = [
 AGENTS = [
     # identity, agent id, intent, model, weight
     ("chat/9b2f41", None, "int_0007", "claude-opus-5-5", 3),
-    ("chat/9b2f41", "agent_recon_01", "int_0011", "claude-haiku-4-5", 4),
-    ("chat/9b2f41", "agent_web_02", "int_0014", "claude-haiku-4-5", 5),
-    ("chat/9b2f41", "agent_api_03", "int_0019", "claude-haiku-4-5", 4),
+    ("chat/9b2f41", "agent_recon_01", "int_0011", "claude-haiku-5-5", 4),
+    ("chat/9b2f41", "agent_web_02", "int_0014", "claude-haiku-5-5", 5),
+    ("chat/9b2f41", "agent_api_03", "int_0019", "claude-haiku-5-5", 4),
     ("operator", None, None, "claude-opus-5-5", 1),
 ]
 TOOLS = [
