@@ -441,9 +441,9 @@ def operations():
         return f"sum by ({by}) ({prom(key)}{j})" if by else f"sum({prom(key)}{j})"
 
     b.add(stat("Up", PROM, f'min(up{j})', thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}]), 3, 4)
-    b.add(stat("Audit events/s", PROM, r("audit_events"), unit="reqps", graph=True), 4, 4)
-    b.add(stat("Proxy requests/s", PROM, r("egress_requests"), unit="reqps", graph=True), 4, 4)
-    b.add(stat("Tool calls/s", PROM, r("mcp_calls"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Audit events/s", PROM, r("audit_events", window="5m"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Proxy requests/s", PROM, r("egress_requests", window="5m"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Tool calls/s", PROM, r("mcp_calls", window="5m"), unit="reqps", graph=True), 4, 4)
     b.add(stat("Active intents", PROM, f'sum({prom("intents")}{{job=~"$job", instance=~"$instance", artex_intent_state=~"open|claimed"}})',
                graph=True), 3, 4)
     b.add(stat("Dropped (1h)", PROM, f"sum(increase({prom('audit_dropped')}{j}[1h]))",

@@ -193,7 +193,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(rate(artex_audit_events_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(rate(artex_audit_events_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
           "legendFormat": "",
           "instant": false,
           "range": true
@@ -254,7 +254,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(rate(artex_egress_requests_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(rate(artex_egress_requests_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
           "legendFormat": "",
           "instant": false,
           "range": true
@@ -315,7 +315,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
           "legendFormat": "",
           "instant": false,
           "range": true
