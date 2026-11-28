@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Regenerate fixtures/v1 deterministically from the builders in artex_audit.py."""
+
+import json
+import os
+import random
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import artex_audit as a  # noqa: E402
+import workload as w  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "fixtures", "v1")
+START = datetime(2026, 11, 20, 14, 0, 0, tzinfo=timezone.utc)
+INCIDENTS = ["scope.out", "dest.exfil", "body.large", "secret.leak", "intent.none",
+             "proxy.bypass", "cmd.net", "audit.tamper"]
+
+
+def main():
+    rng = random.Random(20261120)
+    em = a.Emitter("artex-demo-01", "0.9.0", rng)
+    wl = w.Workload(em, rng)
+    lines = {s: [] for s in a.STREAMS}
+    t = START
+    next_hb = START
+    turns = 0
+    forced = list(INCIDENTS)
+
+    def heartbeats_until(ts):
+        nonlocal next_hb
+        while next_hb <= ts:
+            up = int((next_hb - START).total_seconds())
+            for s in a.STREAMS:
+                lines[s].append(a.heartbeat_event(em, next_hb, s, uptime_s=up))
+            next_hb += timedelta(seconds=60)
+
+    while turns < 30 or forced:
+        heartbeats_until(t)
+        force = forced.pop(0) if turns >= 6 and turns % 3 == 0 and forced else None
+        for stream, ev in wl.turn(t, force=force):
+            lines[stream].append(ev)
+        if turns == 4:
+            ctx = wl.ctx(w.AGENTS[2])
+            lines["egress"].append(a.tunnel_event(
+                em, t + timedelta(seconds=1), ctx, host="login.example.com", port=443,
+                reason="mitm_handshake_failed", duration_ms=4210.0, sent=2310, received=48211,
+                in_scope=True))
+        turns += 1
+        t += timedelta(seconds=rng.randint(6, 18))
+    heartbeats_until(t)
+
+    os.makedirs(OUT, exist_ok=True)
+    for s, evs in lines.items():
+        evs.sort(key=lambda e: e["event"]["sequence"])
+        with open(os.path.join(OUT, f"{s}.jsonl"), "w") as f:
+            for ev in evs:
+                f.write(json.dumps(ev, separators=(",", ":")) + "\n")
+        print(f"{s}: {len(evs)} events")
+
+
+if __name__ == "__main__":
+    main()
