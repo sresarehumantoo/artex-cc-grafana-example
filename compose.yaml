@@ -29,7 +29,7 @@ services:
       - /etc/alloy/artex.alloy
     environment:
       ARTEX_AUDIT_DIR: /artex/audit
-      LOKI_PUSH_URL: http://loki:3100/loki/api/v1/push
+      LOKI_PUSH_URL: ${LOKI_PUSH_URL:-http://loki:3100/loki/api/v1/push}
       ARTEX_HOST_LABEL: ${ARTEX_HOST_LABEL:-artex-demo}
     volumes:
       - ./alloy/artex.alloy:/etc/alloy/artex.alloy:ro
