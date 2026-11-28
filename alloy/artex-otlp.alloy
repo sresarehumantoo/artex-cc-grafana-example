@@ -1,12 +1,14 @@
-// Receives ARTEX audit events over OTLP and forwards them to Loki's native
+// Receives ARTEX audit records over OTLP and forwards them to Loki's native
 // OTLP endpoint. Use this instead of artex.alloy once ARTEX exports OTLP.
 //
 // ARTEX sends service.name, service.version, service.instance.id and
 // artex.engagement_id as resource attributes (Loki indexes the service.*
 // ones as labels by default) and everything else as log record attributes,
 // which Loki keeps as structured metadata with dots turned into underscores.
-// The transform below adds stream and kind so the shipped dashboards and
-// rules match records from either path.
+// The record's time, severity and event name are OTLP log record fields, not
+// attributes. The transform below adds stream and kind (the event name without
+// its artex. prefix) so the shipped dashboards and rules match records from
+// either path.
 //
 // Environment:
 //   LOKI_OTLP_URL   for example http://loki:3100/otlp
@@ -32,7 +34,8 @@ otelcol.processor.transform "artex" {
 		context    = "log"
 		statements = [
 			`set(attributes["stream"], attributes["artex.stream"]) where attributes["artex.stream"] != nil`,
-			`set(attributes["kind"], attributes["event.action"]) where attributes["event.action"] != nil`,
+			`set(attributes["kind"], event_name) where event_name != ""`,
+			`replace_pattern(attributes["kind"], "^artex\\.", "")`,
 		]
 	}
 

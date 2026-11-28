@@ -29,32 +29,38 @@ scrape_configs:
           selector: '{job="artex"} !~ "schema_version.: ?.1[.]"'
           action: drop
           drop_counter_reason: artex_unsupported_schema
+      # Records are flat objects with dotted keys, so each key is quoted for JMESPath.
       - json:
           expressions:
-            ts: timestamp
-            stream: artex.stream
-            kind: event.action
-            event_id: event.id
-            severity_text: severity_text
-            rule_id: rule.id
-            artex_schema_version: artex.schema_version
-            artex_engagement_id: artex.engagement_id
-            artex_task_id: artex.task_id
-            artex_intent_id: artex.intent_id
-            artex_identity: artex.identity
-            session_id: session.id
-            agent_id: agent_id
-            parent_agent_id: parent_agent_id
+            ts: '"time"'
+            stream: '"artex.stream"'
+            kind: '"event_name"'
+            log_record_uid: '"log.record.uid"'
+            severity_text: '"severity_text"'
+            security_rule_name: '"security_rule.name"'
+            artex_alert_severity: '"artex.alert.severity"'
+            artex_schema_version: '"artex.schema_version"'
+            artex_engagement_id: '"artex.engagement_id"'
+            artex_task_id: '"artex.task_id"'
+            artex_intent_id: '"artex.intent_id"'
+            artex_identity: '"artex.identity"'
+            session_id: '"session.id"'
+            agent_id: '"agent_id"'
+            parent_agent_id: '"parent_agent_id"'
       - timestamp:
           source: ts
           format: RFC3339Nano
+      - template:
+          source: kind
+          template: '{{ TrimPrefix .Value "artex." }}'
       - labels:
           stream:
           kind:
       - structured_metadata:
-          event_id:
+          log_record_uid:
           severity_text:
-          rule_id:
+          security_rule_name:
+          artex_alert_severity:
           artex_schema_version:
           artex_engagement_id:
           artex_task_id:

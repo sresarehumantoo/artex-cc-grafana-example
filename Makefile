@@ -28,7 +28,7 @@ lint-alloy:
 # goes through and the unknown major is dropped.
 lint-promtail:
 	tmp=$$(mktemp -d) && cp fixtures/v1/*.jsonl "$$tmp/" && \
-	echo '{"timestamp":"2026-01-01T00:00:00.000000Z","artex":{"schema_version":"2.0.0","stream":"egress"}}' >> "$$tmp/egress.jsonl" && \
+	echo '{"time":"2026-01-01T00:00:00.000000000Z","artex.schema_version":"2.0.0","artex.stream":"target"}' >> "$$tmp/target.jsonl" && \
 	n=$$(timeout 30 $(DOCKER_RUN) -e ARTEX_AUDIT_DIR=/a -v "$$tmp:/a:ro" -v "$(CURDIR)/promtail:/c:ro" \
 	  --tmpfs /var/lib/promtail $(PROMTAIL_IMAGE) -config.file=/c/promtail.yml -config.expand-env=true -dry-run 2>/dev/null \
 	  | grep -c 'job="artex"'); \

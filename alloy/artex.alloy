@@ -1,7 +1,7 @@
-// Tails the two ARTEX audit streams and ships them to Loki.
+// Tails the three ARTEX audit streams and ships them to Loki.
 //
 // Environment:
-//   ARTEX_AUDIT_DIR    directory ARTEX writes egress.jsonl and llm.jsonl into
+//   ARTEX_AUDIT_DIR    directory ARTEX writes target.jsonl, agent.jsonl and anthropic.jsonl into
 //   LOKI_PUSH_URL      for example http://loki:3100/loki/api/v1/push
 //   ARTEX_HOST_LABEL   value of the host label (defaults to this machine's hostname)
 
@@ -33,28 +33,36 @@ loki.process "artex_audit" {
 		drop_counter_reason = "artex_unsupported_schema"
 	}
 
+	// Records are flat objects with dotted keys, so each key is quoted for JMESPath.
 	stage.json {
 		expressions = {
-			ts                   = "timestamp",
-			stream               = "artex.stream",
-			kind                 = "event.action",
-			event_id             = "event.id",
-			severity_text        = "severity_text",
-			rule_id              = "rule.id",
-			artex_schema_version = "artex.schema_version",
-			artex_engagement_id  = "artex.engagement_id",
-			artex_task_id        = "artex.task_id",
-			artex_intent_id      = "artex.intent_id",
-			artex_identity       = "artex.identity",
-			session_id           = "session.id",
-			agent_id             = "agent_id",
-			parent_agent_id      = "parent_agent_id",
+			ts                   = "\"time\"",
+			stream               = "\"artex.stream\"",
+			kind                 = "\"event_name\"",
+			log_record_uid       = "\"log.record.uid\"",
+			severity_text        = "\"severity_text\"",
+			security_rule_name   = "\"security_rule.name\"",
+			artex_alert_severity = "\"artex.alert.severity\"",
+			artex_schema_version = "\"artex.schema_version\"",
+			artex_engagement_id  = "\"artex.engagement_id\"",
+			artex_task_id        = "\"artex.task_id\"",
+			artex_intent_id      = "\"artex.intent_id\"",
+			artex_identity       = "\"artex.identity\"",
+			session_id           = "\"session.id\"",
+			agent_id             = "\"agent_id\"",
+			parent_agent_id      = "\"parent_agent_id\"",
 		}
 	}
 
 	stage.timestamp {
 		source = "ts"
 		format = "RFC3339Nano"
+	}
+
+	// event_name artex.http becomes kind http.
+	stage.template {
+		source   = "kind"
+		template = "{{ TrimPrefix .Value \"artex.\" }}"
 	}
 
 	// The only labels: both are small closed sets.
@@ -66,12 +74,13 @@ loki.process "artex_audit" {
 	}
 
 	// Names match what Loki derives from the same attributes on the OTLP path,
-	// so queries work the same whichever way the events arrive.
+	// so queries work the same whichever way the records arrive.
 	stage.structured_metadata {
 		values = {
-			event_id             = "",
+			log_record_uid       = "",
 			severity_text        = "",
-			rule_id              = "",
+			security_rule_name   = "",
+			artex_alert_severity = "",
 			artex_schema_version = "",
 			artex_engagement_id  = "",
 			artex_task_id        = "",
