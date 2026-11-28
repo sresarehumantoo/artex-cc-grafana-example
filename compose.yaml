@@ -1,0 +1,142 @@
+# Standalone Loki, Alloy, Prometheus, Alertmanager and Grafana for the ARTEX
+# audit stream. Everything binds to 127.0.0.1.
+#
+#   docker compose --profile replay up -d   # synthetic ARTEX data, no ARTEX needed
+#   ARTEX_AUDIT_DIR=/path/to/data/audit docker compose up -d   # a real ARTEX
+#
+# Grafana: http://localhost:3000 (anonymous viewer, admin password from .env).
+
+name: artex-grafana-example
+
+services:
+  loki:
+    image: grafana/loki:3.7.1
+    command: -config.file=/etc/loki/loki.yaml
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - ./loki/rules:/etc/loki/rules:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.21.3
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/artex.alloy
+    environment:
+      ARTEX_AUDIT_DIR: /artex/audit
+      LOKI_PUSH_URL: http://loki:3100/loki/api/v1/push
+      ARTEX_HOST_LABEL: ${ARTEX_HOST_LABEL:-artex-demo}
+    volumes:
+      - ./alloy/artex.alloy:/etc/alloy/artex.alloy:ro
+      - ${ARTEX_AUDIT_DIR:-./audit}:/artex/audit:ro
+      - alloy-data:/var/lib/alloy/data
+    ports:
+      - "127.0.0.1:${ALLOY_PORT:-12345}:12345"
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.2
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.4.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/artex-egress.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      - loki
+      - prometheus
+    restart: unless-stopped
+
+  # Stands in for ARTEX: writes audit files and serves the planned metrics.
+  replay:
+    profiles: [replay]
+    image: python:3.13-alpine
+    command: >-
+      python /example/scripts/replay --out /artex/audit --metrics 0.0.0.0:9464 --resume
+      --rotate-bytes ${REPLAY_ROTATE_BYTES:-20000000} --metrics-backfill /backfill/artex.om
+      ${REPLAY_ARGS:---fixtures /example/fixtures/v1 --backfill 6h --live}
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./scripts:/example/scripts:ro
+      - ./fixtures:/example/fixtures:ro
+      - ${ARTEX_AUDIT_DIR:-./audit}:/artex/audit
+      - metrics-backfill:/backfill
+    restart: unless-stopped
+
+  # Loads the replayer's metric history into Prometheus once, so the
+  # operations dashboard has the same 6 hours as the Loki dashboards.
+  prometheus-backfill:
+    profiles: [replay]
+    image: prom/prometheus:v3.15.1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        [ -f /prometheus/.artex-backfilled ] && exit 0
+        for i in $$(seq 90); do [ -f /backfill/artex.om ] && break; sleep 2; done
+        [ -f /backfill/artex.om ] || { echo "no metric history to load"; exit 0; }
+        promtool tsdb create-blocks-from openmetrics /backfill/artex.om /prometheus && touch /prometheus/.artex-backfilled
+    volumes:
+      - prometheus-data:/prometheus
+      - metrics-backfill:/backfill:ro
+    depends_on:
+      - prometheus
+    restart: "no"
+
+volumes:
+  metrics-backfill:
+  loki-data:
+  alloy-data:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
