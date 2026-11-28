@@ -52,7 +52,8 @@ class Writer:
         os.rename(self._path(stream), f"{self._path(stream)}.{stamp}")
         self._open(stream)
 
-    def write(self, stream, ev):
+    def write(self, ev):
+        stream = ev["artex.stream"]
         line = (json.dumps(ev, separators=(",", ":")) + "\n").encode()
         with self.lock:
             if self.rotate_bytes and os.fstat(self.fds[stream]).st_size + len(line) > self.rotate_bytes:
@@ -72,8 +73,8 @@ class Metrics:
         self.history = {}
         self.inc("build_info", {"service_version": "0.9.0", "artex_schema_version": a.SCHEMA_VERSION}, 1)
         # Series start at zero so the first increase is visible to rate() and increase().
-        for rule, (_, level) in a.RULES.items():
-            self.inc("egress_alerts", {"rule_id": rule, "severity_text": "WARN" if level == "warning" else level.upper()}, 0)
+        for rule, (_, _, level) in a.RULES.items():
+            self.inc("alerts", {"security_rule_name": rule, "artex_alert_severity": level}, 0)
         for s in a.STREAMS:
             self.inc("audit_dropped", {"artex_stream": s, "error_type": "queue_full"}, 0)
             self.inc("audit_write_errors", {"artex_stream": s}, 0)
@@ -99,42 +100,44 @@ class Metrics:
             h[2] += v
 
     def observe(self, ev):
-        e, x = ev["event"], ev["artex"]
-        self.inc("audit_events", {"artex_stream": x["stream"], "event_action": e["action"]})
-        dur = e.get("duration", 0) / 1e9
-        if e["action"] == "http":
-            cls = x["destination_class"]
+        name = ev["event_name"].removeprefix("artex.")
+        self.inc("audit_events", {"artex_stream": ev["artex.stream"], "event_name": ev["event_name"]})
+        dur = ev.get("artex.duration_ns", 0) / 1e9
+        if name == "http":
+            cls = ev["artex.destination_class"]
             self.inc("egress_requests", {"artex_destination_class": cls,
-                                         "artex_in_scope": str(x["in_scope"]).lower(),
-                                         "artex_policy_action": x["policy_action"]})
+                                         "artex_in_scope": str(ev["artex.in_scope"]).lower(),
+                                         "artex_policy_action": ev["artex.policy_action"]})
             self.observe_hist("proxy_duration", {"artex_destination_class": cls}, dur)
-            self.inc("proxy_bytes", {"network_io_direction": "transmit"}, ev["http"]["request"]["body"]["size"] + 400)
-            self.inc("proxy_bytes", {"network_io_direction": "receive"}, ev["http"]["response"]["body"]["size"] + 300)
-            self.inc("export_records", {"artex_exporter": "otlp", "event_outcome": "success"})
-        elif e["action"] == "tunnel":
-            self.inc("proxy_tunnels", {"artex_tunnel_reason": x["tunnel"]["reason"]})
-        elif e["action"] == "alert":
-            self.inc("egress_alerts", {"rule_id": ev["rule"]["id"], "severity_text": ev["severity_text"]})
-            self.inc("export_records", {"artex_exporter": "webhook", "event_outcome": "success"})
-        elif e["action"] == "tool_call":
-            tool = ev["gen_ai"]["tool"]["name"]
-            self.inc("mcp_calls", {"gen_ai_tool_name": tool, "event_outcome": e["outcome"]})
+            self.inc("proxy_bytes", {"network_io_direction": "transmit"}, ev["http.request.body.size"] + 400)
+            self.inc("proxy_bytes", {"network_io_direction": "receive"}, ev["http.response.body.size"] + 300)
+            self.inc("export_records", {"artex_exporter": "otlp", "error_type": ""})
+        elif name == "tunnel":
+            self.inc("proxy_tunnels", {"artex_tunnel_reason": ev["artex.tunnel.reason"]})
+        elif name == "alert":
+            self.inc("alerts", {"security_rule_name": ev["security_rule.name"],
+                                "artex_alert_severity": ev["artex.alert.severity"]})
+            self.inc("export_records", {"artex_exporter": "webhook", "error_type": ""})
+        elif name == "tool_call":
+            tool = ev["gen_ai.tool.name"]
+            self.inc("mcp_calls", {"gen_ai_tool_name": tool, "error_type": ev.get("error.type", "")})
             self.observe_hist("mcp_duration", {"gen_ai_tool_name": tool}, dur)
             if tool == "start_intent":
                 self.inc("intent_transitions", {"artex_intent_state": "claimed"})
             elif tool == "record_finding":
                 self.inc("intent_transitions", {"artex_intent_state": "done"})
-            op = "SELECT" if not x["tool"]["mutating"] else self.rng.choice(["INSERT", "UPDATE"])
+            op = "SELECT" if not ev["artex.tool.mutating"] else self.rng.choice(["INSERT", "UPDATE"])
             self.observe_hist("store_duration", {"db_operation_name": op}, self.rng.lognormvariate(-5.5, 0.8))
-        elif e["action"] == "llm_request":
-            model = ev["gen_ai"]["request"]["model"]
-            err = ev.get("error", {}).get("type", "")
+        elif name == "model_request":
+            model = ev["gen_ai.request.model"]
+            err = ev.get("error.type", "")
             self.observe_hist("genai_duration", {"gen_ai_request_model": model, "error_type": err}, dur)
-            for typ, v in ev["gen_ai"].get("usage", {}).items():
-                self.observe_hist("genai_tokens", {"gen_ai_request_model": model,
-                                                   "gen_ai_token_type": typ.replace("_tokens", "")}, v)
-        elif e["action"] == "heartbeat":
-            self.tick(parse_ts(ev["timestamp"]))
+            for typ in ("input", "output"):
+                v = ev.get(f"gen_ai.usage.{typ}_tokens")
+                if v is not None:
+                    self.observe_hist("genai_tokens", {"gen_ai_request_model": model, "gen_ai_token_type": typ}, v)
+        elif name == "heartbeat":
+            self.tick(a.parse_time(ev["time"]))
 
     def tick(self, ts):
         level = w.activity(ts)
@@ -153,7 +156,7 @@ class Metrics:
         if r.random() < 0.15:
             self.inc("runner_exits", {"artex_exit_reason": r.choices(["completed", "error", "killed"], [90, 8, 2])[0]})
         if r.random() < 0.02:
-            self.inc("export_records", {"artex_exporter": "otlp", "event_outcome": "failure"}, r.randint(1, 30))
+            self.inc("export_records", {"artex_exporter": "otlp", "error_type": "timeout"}, r.randint(1, 30))
 
     def samples(self):
         """Yield (family, kind, sample name, label pairs, value) in exposition order."""
@@ -237,21 +240,17 @@ def parse_duration(s):
     return timedelta(seconds=int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)])
 
 
-def parse_ts(s):
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-
-
 def replay_fixtures(writer, directory, end):
     events = []
     for s in a.STREAMS:
         with open(os.path.join(directory, f"{s}.jsonl")) as f:
-            events += [(s, json.loads(line)) for line in f if line.strip()]
-    last = max(parse_ts(ev["timestamp"]) for _, ev in events)
+            events += [json.loads(line) for line in f if line.strip()]
+    last = max(a.parse_time(ev["time"]) for ev in events)
     shift = end - last
-    events.sort(key=lambda p: p[1]["timestamp"])
-    for s, ev in events:
-        ev["timestamp"] = a.iso(parse_ts(ev["timestamp"]) + shift)
-        writer.write(s, ev)
+    events.sort(key=lambda ev: ev["time"])
+    for ev in events:
+        ev["time"] = a.iso(a.parse_time(ev["time"]) + shift)
+        writer.write(ev)
     return len(events)
 
 
@@ -260,7 +259,7 @@ class Synth:
         self.writer = writer
         self.rate = rate
         self.rng = random.Random(seed)
-        self.em = a.Emitter(a.default_instance_id(), "0.9.0", self.rng)
+        self.em = a.Emitter(a.default_instance_id(), "0.9.0", self.rng, engagement_id=w.ENGAGEMENT_ID)
         self.wl = w.Workload(self.em, self.rng)
         self.start = start
         self.next_hb = start
@@ -274,14 +273,14 @@ class Synth:
         while self.t < t1:
             while self.next_hb <= self.t:
                 for s in a.STREAMS:
-                    self.writer.write(s, a.heartbeat_event(
+                    self.writer.write(a.heartbeat_event(
                         self.em, self.next_hb, s, uptime_s=int((self.next_hb - self.start).total_seconds())))
                 self.next_hb += timedelta(seconds=60)
             while self.snap_every and self.next_snap <= self.t:
                 self.writer.metrics.snapshot(self.next_snap, self.snap_labels)
                 self.next_snap += self.snap_every
-            for s, ev in self.wl.turn(self.t):
-                self.writer.write(s, ev)
+            for ev in self.wl.turn(self.t):
+                self.writer.write(ev)
                 n += 1
             per_s = self.rate / 60 * w.activity(self.t)
             self.t += timedelta(seconds=self.rng.expovariate(per_s))
@@ -308,7 +307,7 @@ def main():
                    help="skip --fixtures and --backfill when the audit directory already has events")
     args = p.parse_args()
 
-    active = os.path.join(args.out, "egress.jsonl")
+    active = os.path.join(args.out, "target.jsonl")
     if args.resume and os.path.exists(active) and os.path.getsize(active) > 0:
         print("resume: audit files exist, skipping fixtures and backfill", flush=True)
         args.fixtures = None
