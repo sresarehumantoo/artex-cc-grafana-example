@@ -15,12 +15,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "fixtures", "v1")
 START = datetime(2026, 11, 20, 14, 0, 0, tzinfo=timezone.utc)
 INCIDENTS = ["scope.out", "dest.exfil", "body.large", "secret.leak", "intent.none",
-             "proxy.bypass", "cmd.net", "audit.tamper"]
+             "proxy.bypass", "cmd.net", "audit.tamper", "tls.untrusted"]
 
 
 def main():
     rng = random.Random(20261120)
-    em = a.Emitter("artex-demo-01", "0.9.0", rng)
+    em = a.Emitter("artex-demo-01", "0.9.0", rng, engagement_id=w.ENGAGEMENT_ID)
     wl = w.Workload(em, rng)
     lines = {s: [] for s in a.STREAMS}
     t = START
@@ -39,21 +39,18 @@ def main():
     while turns < 30 or forced:
         heartbeats_until(t)
         force = forced.pop(0) if turns >= 6 and turns % 3 == 0 and forced else None
-        for stream, ev in wl.turn(t, force=force):
-            lines[stream].append(ev)
+        events = wl.turn(t, force=force)
         if turns == 4:
-            ctx = wl.ctx(w.AGENTS[2])
-            lines["egress"].append(a.tunnel_event(
-                em, t + timedelta(seconds=1), ctx, host="login.example.com", port=443,
-                reason="mitm_handshake_failed", duration_ms=4210.0, sent=2310, received=48211,
-                in_scope=True))
+            events += wl.tunnel(t + timedelta(seconds=1), wl.ctx(w.AGENTS[2]), "login.example.com")
+        for ev in events:
+            lines[ev["artex.stream"]].append(ev)
         turns += 1
         t += timedelta(seconds=rng.randint(6, 18))
     heartbeats_until(t)
 
     os.makedirs(OUT, exist_ok=True)
     for s, evs in lines.items():
-        evs.sort(key=lambda e: e["event"]["sequence"])
+        evs.sort(key=lambda e: e["artex.seq"])
         with open(os.path.join(OUT, f"{s}.jsonl"), "w") as f:
             for ev in evs:
                 f.write(json.dumps(ev, separators=(",", ":")) + "\n")

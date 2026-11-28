@@ -12,7 +12,7 @@ schema = json.load(open(os.path.join(ROOT, "schema", "artex-audit-v1.schema.json
 Draft202012Validator.check_schema(schema)
 validator = Draft202012Validator(schema, format_checker=FormatChecker())
 
-paths = sys.argv[1:] or [os.path.join(ROOT, "fixtures", "v1", f) for f in ("egress.jsonl", "llm.jsonl")]
+paths = sys.argv[1:] or [os.path.join(ROOT, "fixtures", "v1", f) for f in ("target.jsonl", "agent.jsonl", "anthropic.jsonl")]
 bad = 0
 for path in paths:
     stream = os.path.basename(path).split(".")[0]
@@ -23,12 +23,15 @@ for path in paths:
         for err in validator.iter_errors(ev):
             bad += 1
             print(f"{path}:{n}: {err.json_path}: {err.message}")
-        if ev["artex"]["stream"] != stream:
+        if ev["artex.stream"] != stream:
             bad += 1
-            print(f"{path}:{n}: artex.stream {ev['artex']['stream']!r} in {stream} file")
-        if seq and ev["event"]["sequence"] not in (seq + 1, 1):
+            print(f"{path}:{n}: artex.stream {ev['artex.stream']!r} in {stream} file")
+        if seq and ev["artex.seq"] not in (seq + 1, 1):
             bad += 1
-            print(f"{path}:{n}: sequence {ev['event']['sequence']} after {seq}")
-        seq = ev["event"]["sequence"]
+            print(f"{path}:{n}: artex.seq {ev['artex.seq']} after {seq}")
+        seq = ev["artex.seq"]
+        if next(iter(ev)) != "time":
+            bad += 1
+            print(f"{path}:{n}: first key is not time")
     print(f"{path}: {n} events checked")
 sys.exit(1 if bad else 0)

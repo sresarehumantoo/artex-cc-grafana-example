@@ -1,13 +1,16 @@
-"""Builders for draft artex.audit/v1 events.
+"""Builders for draft artex.audit/v1 records.
 
 This module is the single source of field names for the fixtures and the
-replayer. Field names follow OpenTelemetry semantic conventions, with
-ARTEX-only fields under artex.* and the alert fields under event.* and rule.*.
-When the draft changes, edit schema/artex-audit-v1.schema.json and the
-builders here, then run scripts/gen-fixtures.
+replayer. A record is a flat JSON object with dotted keys. The OTel log record
+fields use their log data model names (time, severity_number, severity_text,
+event_name, body), every other key is an OpenTelemetry semantic convention
+attribute, and ARTEX-only attributes live under artex.*. When the draft
+changes, edit schema/artex-audit-v1.schema.json and the builders here, then
+run scripts/gen-fixtures.
 """
 
 import hashlib
+import hmac
 import os
 import random
 import time
@@ -16,28 +19,40 @@ from datetime import datetime, timezone
 SCHEMA_VERSION = "1.0.0-draft"
 SERVICE_NAME = "artex-cc"
 
-STREAMS = ("egress", "llm")
-ACTIONS = {
-    "egress": ("http", "tunnel", "tool_call", "hook", "alert", "heartbeat"),
-    "llm": ("llm_request", "heartbeat"),
+STREAMS = ("target", "agent", "anthropic")
+EVENTS = {
+    "target": ("http", "tunnel", "alert", "heartbeat"),
+    "agent": ("tool_call", "hook", "alert", "heartbeat"),
+    "anthropic": ("model_request", "alert", "heartbeat"),
 }
 
-# OTel severity numbers: INFO=9, WARN=13, ERROR=17, FATAL=21.
-SEVERITY = {"info": 9, "warning": 13, "critical": 17}
+# OTel log severity of the record itself. The five-level detection severity
+# is artex.alert.severity; info and notice map to INFO, high and critical to ERROR.
+SEVERITY = {
+    "info": (9, "INFO"),
+    "notice": (9, "INFO"),
+    "warning": (13, "WARN"),
+    "high": (17, "ERROR"),
+    "critical": (17, "ERROR"),
+}
 
+# code: (description, category, default severity)
 RULES = {
-    "scope.out": ("Out-of-scope egress", "critical"),
-    "dest.exfil": ("Known exfiltration or paste destination", "critical"),
-    "secret.leak": ("Stored secret in outbound request", "critical"),
-    "audit.tamper": ("Audit or traffic evidence removed", "critical"),
-    "domain.new": ("First-seen registrable domain", "info"),
-    "body.large": ("Large outbound request body", "warning"),
-    "intent.none": ("Egress without a claimed intent", "warning"),
-    "proxy.bypass": ("Command attempts to bypass the proxy", "warning"),
-    "cmd.net": ("Raw network tool or DNS exfil pattern", "warning"),
+    "scope.out": ("Out-of-scope egress", "scope", "warning"),
+    "domain.new": ("First-seen registrable domain", "scope", "info"),
+    "dest.exfil": ("Known exfiltration or paste destination", "exfiltration", "high"),
+    "body.large": ("Large outbound request body", "exfiltration", "warning"),
+    "secret.leak": ("Stored secret in outbound request", "credential", "critical"),
+    "audit.tamper": ("Audit or traffic evidence removed", "tamper", "high"),
+    "proxy.bypass": ("Command bypasses the recording proxy", "evasion", "high"),
+    "proxy.tunneled": ("Host passing through the proxy unrecorded", "visibility", "notice"),
+    "tls.untrusted": ("Client does not trust the proxy CA", "visibility", "notice"),
+    "cmd.net": ("Raw network tool or DNS exfiltration pattern", "network", "warning"),
+    "intent.none": ("Activity without a claimed intent", "attribution", "info"),
 }
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_HMAC_KEY = b"artex-example-install-key"
 
 
 def ulid(ts, rng):
@@ -50,11 +65,15 @@ def ulid(ts, rng):
 
 
 def iso(ts):
-    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
 
 
-def sha256(text):
-    return hashlib.sha256(text.encode()).hexdigest()
+def parse_time(s):
+    return datetime.strptime(s[:26], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=timezone.utc)
+
+
+def keyed_hash(text):
+    return hmac.new(_HMAC_KEY, text.encode(), hashlib.sha256).hexdigest()
 
 
 def registered_domain(host):
@@ -67,177 +86,220 @@ def registered_domain(host):
 class Emitter:
     """Stamps common fields and keeps per-stream sequence numbers."""
 
-    def __init__(self, instance_id, version, rng=None):
+    def __init__(self, instance_id, version, rng=None, engagement_id=None):
         self.instance_id = instance_id
         self.version = version
+        self.engagement_id = engagement_id
         self.rng = rng or random.Random()
         self.seq = {s: 0 for s in STREAMS}
         self.counts = {}
 
-    def base(self, ts, stream, action, kind="event", outcome=None, level="info", message=""):
+    def base(self, ts, stream, name, level="info", body=""):
         self.seq[stream] += 1
-        key = (stream, action)
-        self.counts[key] = self.counts.get(key, 0) + 1
+        self.counts[stream] = self.counts.get(stream, 0) + 1
+        number, text = SEVERITY[level]
         ev = {
-            "timestamp": iso(ts),
-            "severity_text": level.upper() if level != "warning" else "WARN",
-            "message": message,
-            "event": {
-                "id": ulid(ts, self.rng),
-                "sequence": self.seq[stream],
-                "kind": kind,
-                "module": "artex",
-                "dataset": f"artex.{stream}",
-                "action": action,
-            },
-            "service": {"name": SERVICE_NAME, "version": self.version, "instance": {"id": self.instance_id}},
-            "artex": {"schema_version": SCHEMA_VERSION, "stream": stream},
+            "time": iso(ts),
+            "severity_number": number,
+            "severity_text": text,
+            "event_name": f"artex.{name}",
+            "body": body,
+            "service.name": SERVICE_NAME,
+            "service.version": self.version,
+            "service.instance.id": self.instance_id,
         }
-        if outcome:
-            ev["event"]["outcome"] = outcome
+        if self.engagement_id:
+            ev["artex.engagement_id"] = self.engagement_id
+        ev.update({
+            "log.record.uid": ulid(ts, self.rng),
+            "artex.seq": self.seq[stream],
+            "artex.schema_version": SCHEMA_VERSION,
+            "artex.stream": stream,
+        })
         return ev
 
 
-def attribution(ev, ctx):
-    """ctx: engagement_id, task_id, intent_id, exploration_id, identity, session,
-    agent_id, parent_agent_id (all optional). The agent keys match Claude Code's
-    own telemetry attribute names."""
+def attribution(ev, ctx, trust):
+    """ctx: task_id, intent_id, exploration_id, identity, session, agent_id,
+    parent_agent_id (all optional). The agent keys are Claude Code's own
+    telemetry attribute names. trust is verified for MCP and hook records,
+    claimed for proxy records tagged by a proxy credential."""
     if ctx.get("session"):
-        ev["session"] = {"id": ctx["session"]}
+        ev["session.id"] = ctx["session"]
     for k in ("agent_id", "parent_agent_id"):
         if ctx.get(k):
             ev[k] = ctx[k]
-    for k in ("engagement_id", "task_id", "intent_id", "exploration_id", "identity"):
+    for k in ("task_id", "intent_id", "exploration_id", "identity"):
         if ctx.get(k):
-            ev["artex"][k] = ctx[k]
+            ev[f"artex.{k}"] = ctx[k]
+    verified = trust == "verified"
+    if ctx.get("identity"):
+        ev["artex.attribution.identity_source"] = "x_artex_identity" if verified else "proxy_credential"
+        ev["artex.attribution.identity_trust"] = trust
+    if ctx.get("agent_id"):
+        ev["artex.attribution.agent_id_source"] = "hook" if verified else "proxy_credential"
+        ev["artex.attribution.agent_id_trust"] = "reported" if verified else "claimed"
     return ev
-
-
-def _server(ev, host, port):
-    ev["server"] = {"address": host}
-    if port:
-        ev["server"]["port"] = port
 
 
 def http_event(em, ts, ctx, *, method, scheme, host, port, path, template, status,
                req_bytes, resp_bytes, duration_ms, in_scope, destination_class,
                scope_rule=None, policy_action="observe", signals=(),
-               user_agent="curl/8.14.1", client_addr="127.0.0.1", exchange_id=None):
+               user_agent="curl/8.14.1", client_addr="127.0.0.1"):
     full = f"{scheme}://{host}{'' if port in (80, 443) else ':' + str(port)}{path}"
-    outcome = "failure" if status >= 500 or policy_action == "block" else "success"
-    ev = em.base(ts, "egress", "http", outcome=outcome, message=f"{method} {full} {status}")
-    ev["event"]["duration"] = int(duration_ms * 1_000_000)
-    ev["url"] = {"full": full, "scheme": scheme, "domain": host, "path": path.split("?")[0]}
-    _server(ev, host, port)
-    ev["client"] = {"address": client_addr}
-    ev["http"] = {
-        "request": {"method": method, "body": {"size": req_bytes}},
-        "response": {"status_code": status, "body": {"size": resp_bytes}},
-    }
-    ev["user_agent"] = {"original": user_agent}
-    ev["artex"].update({
-        "in_scope": in_scope,
-        "destination_class": destination_class,
-        "policy_action": policy_action,
-        "url_template": template,
-        "exchange_id": exchange_id or em.rng.randint(1000, 999999),
+    ev = em.base(ts, "target", "http", body=f"{method} {full} {status}")
+    ev.update({
+        "artex.duration_ns": int(duration_ms * 1_000_000),
+        "http.request.method": method,
+        "url.full": full,
+        "url.scheme": scheme,
+        "url.template": template,
+        "server.address": host,
+        "server.port": port,
+        "client.address": client_addr,
+        "http.request.body.size": req_bytes,
+        "http.response.status_code": status,
+        "http.response.body.size": resp_bytes,
+        "user_agent.original": user_agent,
+        "artex.in_scope": in_scope,
+        "artex.destination_class": destination_class,
+        "artex.policy_action": policy_action,
+        "artex.exchange_id": f"{int(ts.timestamp())}-{em.rng.randint(0, 9999):04d}",
+    })
+    if status >= 500:
+        ev["error.type"] = str(status)
+    rd = registered_domain(host)
+    if rd:
+        ev["artex.registered_domain"] = rd
+    if scope_rule:
+        ev["artex.scope_rule"] = scope_rule
+    if signals:
+        ev["artex.signals"] = list(signals)
+    return attribution(ev, ctx, "claimed")
+
+
+def tunnel_event(em, ts, ctx, *, host, port, reason, duration_ms, sent, received, in_scope, signals=()):
+    ev = em.base(ts, "target", "tunnel", body=f"CONNECT {host}:{port} tunneled unrecorded ({reason})")
+    ev.update({
+        "artex.duration_ns": int(duration_ms * 1_000_000),
+        "server.address": host,
+        "server.port": port,
+        "artex.in_scope": in_scope,
+        "artex.destination_class": "target" if in_scope else "other",
+        "artex.policy_action": "observe",
+        "artex.tunnel.reason": reason,
+        "artex.tunnel.bytes_sent": sent,
+        "artex.tunnel.bytes_received": received,
     })
     rd = registered_domain(host)
     if rd:
-        ev["artex"]["registered_domain"] = rd
-    if scope_rule:
-        ev["artex"]["scope_rule"] = scope_rule
+        ev["artex.registered_domain"] = rd
     if signals:
-        ev["artex"]["signals"] = list(signals)
-    return attribution(ev, ctx)
+        ev["artex.signals"] = list(signals)
+    return attribution(ev, ctx, "claimed")
 
 
-def tunnel_event(em, ts, ctx, *, host, port, reason, duration_ms, sent, received, in_scope):
-    ev = em.base(ts, "egress", "tunnel", outcome="unknown",
-                 message=f"CONNECT {host}:{port} tunneled unrecorded ({reason})")
-    ev["event"]["duration"] = int(duration_ms * 1_000_000)
-    _server(ev, host, port)
-    ev["artex"].update({
-        "in_scope": in_scope,
-        "destination_class": "target" if in_scope else "other",
-        "policy_action": "observe",
-        "tunnel": {"reason": reason, "bytes_sent": sent, "bytes_received": received},
+def tool_call_event(em, ts, ctx, *, tool, ok, duration_ms, mutating, args, mcp_session):
+    ev = em.base(ts, "agent", "tool_call", level="info" if ok else "warning",
+                 body=f"tool {tool} {'ok' if ok else 'failed'}")
+    ev.update({
+        "artex.duration_ns": int(duration_ms * 1_000_000),
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": tool,
+        "gen_ai.tool.call.id": "call_" + ulid(ts, em.rng)[-12:].lower(),
+        "mcp.session.id": keyed_hash(mcp_session),
+        "artex.tool.mutating": mutating,
+        "artex.tool.args_hmac": keyed_hash(args),
     })
-    return attribution(ev, ctx)
+    if not ok:
+        ev["error.type"] = "tool_error"
+    return attribution(ev, ctx, "verified")
 
 
-def tool_call_event(em, ts, ctx, *, tool, outcome, duration_ms, mutating, args):
-    ev = em.base(ts, "egress", "tool_call", outcome=outcome,
-                 level="info" if outcome == "success" else "warning", message=f"tool {tool} {outcome}")
-    ev["event"]["duration"] = int(duration_ms * 1_000_000)
-    ev.setdefault("gen_ai", {})["tool"] = {"name": tool, "call": {"id": "call_" + ulid(ts, em.rng)[-12:].lower()}}
-    ev["artex"]["tool"] = {"mutating": mutating, "args_sha256": sha256(args)}
-    return attribution(ev, ctx)
-
-
-def hook_event(em, ts, ctx, *, hook, tool, decision, command, dest_host=None):
-    ev = em.base(ts, "egress", "hook", outcome="success" if decision == "allow" else "failure",
-                 level="info" if decision == "allow" else "warning", message=f"{hook} {tool} {decision}")
-    ev.setdefault("gen_ai", {})["tool"] = {"name": tool}
-    ev["artex"]["hook"] = {"event": hook, "decision": decision, "command_sha256": sha256(command)}
+def hook_event(em, ts, ctx, *, hook, tool, decision, command, dest_host=None, signals=()):
+    ev = em.base(ts, "agent", "hook", level="info" if decision == "allow" else "warning",
+                 body=f"{hook} {tool} {decision}")
+    ev.update({
+        "gen_ai.tool.name": tool,
+        "artex.hook.event_name": hook,
+        "artex.hook.decision": decision,
+        "artex.hook.command_hmac": keyed_hash(command),
+    })
     if dest_host:
-        _server(ev, dest_host, None)
-    return attribution(ev, ctx)
+        ev["server.address"] = dest_host
+    if signals:
+        ev["artex.signals"] = list(signals)
+    return attribution(ev, ctx, "verified")
 
 
-def alert_event(em, ts, ctx, *, rule_id, reason, cause, policy_action="observe"):
-    name, level = RULES[rule_id]
-    ev = em.base(ts, "egress", "alert", kind="alert", level=level, message=f"{name}: {reason}")
-    ev["event"]["severity"] = SEVERITY[level]
-    ev["event"]["reason"] = reason
-    ev["rule"] = {"id": rule_id, "name": name, "ruleset": "artex"}
-    ev["artex"]["policy_action"] = policy_action
-    if cause:
-        ev["artex"]["cause_event_id"] = cause["event"]["id"]
-        for k in ("server", "url"):
-            if k in cause:
-                ev[k] = cause[k]
-        for k in ("in_scope", "destination_class", "registered_domain"):
-            if k in cause["artex"]:
-                ev["artex"][k] = cause["artex"][k]
-    return attribution(ev, ctx)
+_CONTEXT = ("server.address", "server.port", "url.full", "gen_ai.tool.name", "artex.in_scope",
+            "artex.destination_class", "artex.registered_domain", "artex.exchange_id")
+
+
+def alert_event(em, ts, ctx, *, rule_id, reason, subject, policy_action="observe", severity=None):
+    """An alert goes in the stream of the record that triggered it."""
+    description, category, default = RULES[rule_id]
+    level = severity or default
+    ev = em.base(ts, subject["artex.stream"], "alert", level=level, body=reason)
+    ev.update({
+        "security_rule.name": rule_id,
+        "security_rule.description": description,
+        "security_rule.category": category,
+        "artex.alert.severity": level,
+        "artex.subject_event_id": subject["log.record.uid"],
+        "artex.policy_action": policy_action,
+    })
+    for k in _CONTEXT:
+        if k in subject:
+            ev[k] = subject[k]
+    return attribution(ev, ctx, subject.get("artex.attribution.identity_trust", "claimed"))
 
 
 def heartbeat_event(em, ts, stream, *, uptime_s, interval_s=60, dropped=0, write_errors=0):
-    total = sum(v for (s, _), v in em.counts.items() if s == stream)
-    ev = em.base(ts, stream, "heartbeat", kind="metric", message=f"{stream} audit stream alive")
-    ev["artex"]["heartbeat"] = {
-        "interval_s": interval_s,
-        "uptime_s": uptime_s,
-        "events_total": total,
-        "dropped_total": dropped,
-        "write_errors_total": write_errors,
-    }
+    total = em.counts.get(stream, 0)
+    ev = em.base(ts, stream, "heartbeat", body=f"{stream} audit stream alive")
+    ev.update({
+        "artex.heartbeat.interval_s": interval_s,
+        "artex.heartbeat.uptime_s": uptime_s,
+        "artex.heartbeat.events_total": total,
+        "artex.heartbeat.dropped_total": dropped,
+        "artex.heartbeat.write_errors_total": write_errors,
+    })
     return ev
 
 
-def llm_event(em, ts, ctx, *, model, status, duration_ms, ttft_ms, input_tokens,
-              output_tokens, cache_read, cache_creation, finish_reason, error_type=None):
+def model_request_event(em, ts, ctx, *, model, status, duration_ms, ttft_ms, input_tokens,
+                        output_tokens, cache_read, cache_creation, finish_reason, error_type=None):
     ok = status < 400
-    ev = em.base(ts, "llm", "llm_request", outcome="success" if ok else "failure",
-                 level="info" if ok else "warning", message=f"POST /v1/messages {model} {status}")
-    ev["event"]["duration"] = int(duration_ms * 1_000_000)
-    ev["url"] = {"full": "https://api.anthropic.com/v1/messages", "scheme": "https",
-                 "domain": "api.anthropic.com", "path": "/v1/messages"}
-    _server(ev, "api.anthropic.com", 443)
-    ev["http"] = {"request": {"method": "POST"}, "response": {"status_code": status}}
-    gen = ev.setdefault("gen_ai", {})
-    gen.update({"provider": {"name": "anthropic"}, "operation": {"name": "chat"},
-                "request": {"model": model}})
+    ev = em.base(ts, "anthropic", "model_request", level="info" if ok else "warning",
+                 body=f"POST /v1/messages {model} {status}")
+    ev.update({
+        "artex.duration_ns": int(duration_ms * 1_000_000),
+        "http.request.method": "POST",
+        "url.full": "https://api.anthropic.com/v1/messages",
+        "url.scheme": "https",
+        "server.address": "api.anthropic.com",
+        "server.port": 443,
+        "http.response.status_code": status,
+        "gen_ai.provider.name": "anthropic",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": model,
+    })
     if ok:
-        gen["response"] = {"model": model, "id": "msg_" + ulid(ts, em.rng).lower(),
-                           "finish_reasons": [finish_reason]}
-        gen["usage"] = {"input_tokens": input_tokens, "output_tokens": output_tokens}
-        ev["artex"]["llm"] = {"cache_read_tokens": cache_read, "cache_creation_tokens": cache_creation,
-                              "time_to_first_token_ms": ttft_ms}
+        ev.update({
+            "gen_ai.response.model": model,
+            "gen_ai.response.id": "msg_" + ulid(ts, em.rng).lower(),
+            "gen_ai.response.finish_reasons": [finish_reason],
+            # The GenAI conventions count cached tokens inside input_tokens.
+            "gen_ai.usage.input_tokens": input_tokens + cache_read + cache_creation,
+            "gen_ai.usage.output_tokens": output_tokens,
+            "gen_ai.usage.cache_read.input_tokens": cache_read,
+            "gen_ai.usage.cache_creation.input_tokens": cache_creation,
+            "artex.time_to_first_token_ns": int(ttft_ms * 1_000_000),
+        })
     else:
-        ev["error"] = {"type": error_type or str(status)}
-    return attribution(ev, ctx)
+        ev["error.type"] = error_type or str(status)
+    return attribution(ev, ctx, "claimed")
 
 
 def default_instance_id():
