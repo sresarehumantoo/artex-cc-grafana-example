@@ -129,6 +129,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -188,6 +189,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -251,6 +253,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -310,6 +313,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -373,6 +377,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -412,8 +417,8 @@
     },
     {
       "type": "stat",
-      "title": "Audit heartbeats (10m)",
-      "description": "The agent stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped.",
+      "title": "Heartbeats (10m)",
+      "description": "The agent stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped (below 8 allows for scrape and ingest jitter).",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -436,6 +441,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -445,7 +451,7 @@
               },
               {
                 "color": "green",
-                "value": 10
+                "value": 8
               }
             ]
           }
@@ -546,7 +552,7 @@
       "id": 8,
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 11,
         "x": 0,
         "y": 5
       }
@@ -617,6 +623,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "main thread",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "main thread",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -635,13 +682,13 @@
       "id": 9,
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 12,
+        "w": 7,
+        "x": 11,
         "y": 5
       }
     },
     {
-      "type": "bargauge",
+      "type": "table",
       "title": "Failures by tool",
       "description": "",
       "datasource": {
@@ -655,36 +702,77 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (tool) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"agent\" | kind=\"tool_call\" | artex_task_id=~\"$task\" | json tool=`[\"gen_ai.tool.name\"]`, err=`[\"error.type\"]` | err!=\"\" [$__auto]))",
-          "legendFormat": "{{tool}}",
-          "queryType": "range"
+          "expr": "sum by (tool) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"agent\" | kind=\"tool_call\" | artex_task_id=~\"$task\" | json tool=`[\"gen_ai.tool.name\"]`, err=`[\"error.type\"]` | err!=\"\" [$__range]))",
+          "legendFormat": "",
+          "queryType": "instant"
         }
       ],
-      "maxDataPoints": 60,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "tool": "Tool",
+              "Value #A": "Failures"
+            },
+            "indexByName": {
+              "tool": 0,
+              "Value #A": 1
+            }
+          }
+        }
+      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "continuous-BlPu"
-          },
-          "min": 0
+          "custom": {
+            "align": "auto",
+            "filterable": false
+          }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failures"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "continuous-BlPu"
+                }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "orientation": "horizontal",
-        "displayMode": "gradient",
-        "showUnfilled": true,
-        "valueMode": "color",
-        "namePlacement": "left",
-        "sizing": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "sum"
-          ],
-          "fields": "",
-          "values": false
-        }
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Failures",
+            "desc": true
+          }
+        ]
       },
       "id": 10,
       "gridPos": {
@@ -825,6 +913,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Intent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "none",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "none",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1023,6 +1152,14 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
               }
             ]
           }
@@ -1325,6 +1462,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "main thread",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "main thread",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }

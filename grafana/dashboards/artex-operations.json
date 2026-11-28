@@ -140,6 +140,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -204,6 +205,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -264,6 +266,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -324,6 +327,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -384,6 +388,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -419,8 +424,8 @@
     },
     {
       "type": "stat",
-      "title": "Dropped audit events (1h)",
-      "description": "",
+      "title": "Dropped (1h)",
+      "description": "Audit records dropped in the last hour.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -444,6 +449,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -508,6 +514,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -943,7 +950,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Unrecorded tunnels",
+      "title": "Unrecorded tunnels (15m)",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -956,7 +963,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum by (artex_tunnel_reason) (rate(artex_proxy_tunnels_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (artex_tunnel_reason) (increase(artex_proxy_tunnels_total{job=~\"$job\", instance=~\"$instance\"}[15m]))",
           "legendFormat": "{{artex_tunnel_reason}}",
           "instant": false,
           "range": true
@@ -965,7 +972,7 @@
       "maxDataPoints": 90,
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "short",
           "color": {
             "mode": "palette-classic"
           },

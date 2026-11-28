@@ -79,7 +79,7 @@ def stat(title, ds, expr, unit="short", color="blue", thresholds=None, desc="", 
     return {
         "type": "stat", "title": title, "description": desc, "datasource": ds,
         "targets": [target(ds, expr, legend=legend, instant=not graph)],
-        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "thresholds"},
+        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "thresholds"}, "noValue": "0",
                                      "thresholds": {"mode": "absolute", "steps": steps}}, "overrides": []},
         "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
                     "colorMode": "background_solid" if thresholds else "value",
@@ -88,12 +88,14 @@ def stat(title, ds, expr, unit="short", color="blue", thresholds=None, desc="", 
 
 
 def ts(title, ds, targets, unit="short", stack=False, bars=False, colors=None, desc="", legend_calcs=None,
-       min_zero=True):
+       min_zero=True, log=False):
     custom = {"drawStyle": "bars" if bars else "line", "lineWidth": 1 if bars else 2,
               "fillOpacity": 80 if bars else (35 if stack else 12), "gradientMode": "opacity",
               "showPoints": "never", "spanNulls": True, "lineInterpolation": "smooth",
               "stacking": {"mode": "normal" if stack else "none", "group": "A"},
-              "axisSoftMin": 0 if min_zero else None, "barAlignment": 0}
+              "axisSoftMin": 0 if min_zero and not log else None, "barAlignment": 0}
+    if log:
+        custom["scaleDistribution"] = {"type": "log", "log": 10}
     return {
         "type": "timeseries", "title": title, "description": desc, "datasource": ds,
         "targets": targets, "maxDataPoints": 90 if bars else 240,
@@ -105,7 +107,7 @@ def ts(title, ds, targets, unit="short", stack=False, bars=False, colors=None, d
     }
 
 
-def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None):
+def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None, blanks=None):
     rename = {("Value #A" if k == "Value" else k): v for k, v in rename.items()}
     org = {"excludeByName": {"Time": True}, "renameByName": rename,
            "indexByName": {k: i for i, k in enumerate(rename)}}
@@ -114,7 +116,13 @@ def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None):
                   "properties": [{"id": "unit", "value": u}]} for col, u in (unit_cols or {}).items()]
     overrides.append({"matcher": {"id": "byName", "options": value_col},
                       "properties": [{"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic"}},
-                                     {"id": "color", "value": {"mode": "continuous-BlPu"}}]})
+                                     {"id": "color", "value": {"mode": "continuous-BlPu"}},
+                                     {"id": "custom.minWidth", "value": 150}, {"id": "min", "value": 0}]})
+    for col, text in (blanks or {}).items():
+        overrides.append({"matcher": {"id": "byName", "options": col},
+                          "properties": [{"id": "mappings", "value": [
+                              {"type": "special", "options": {"match": m, "result": {"text": text, "index": i}}}
+                              for i, m in enumerate(("empty", "null"))]}]})
     if colors:
         col, mapping = colors
         overrides.append({"matcher": {"id": "byName", "options": col},
@@ -137,17 +145,6 @@ def logs(title, expr, desc=""):
         "targets": [target(LOKI, expr)],
         "options": {"showTime": True, "wrapLogMessage": True, "enableLogDetails": True,
                     "sortOrder": "Descending", "dedupStrategy": "none", "prettifyLogMessage": False},
-    }
-
-
-def bargauge(title, ds, expr, legend, unit="short", desc=""):
-    return {
-        "type": "bargauge", "title": title, "description": desc, "datasource": ds,
-        "targets": [target(ds, expr, legend=legend)], "maxDataPoints": 60,
-        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "continuous-BlPu"}, "min": 0}, "overrides": []},
-        "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": True,
-                    "valueMode": "color", "namePlacement": "left", "sizing": "auto",
-                    "reduceOptions": {"calcs": ["sum"], "fields": "", "values": False}},
     }
 
 
@@ -214,7 +211,7 @@ def alert_panels(b, alerts, title_prefix=""):
     b.add(table("Alerts by rule and agent", LOKI,
                 f'sum by (security_rule_name, agent_id) (count_over_time({alerts} '
                 f'| artex_alert_severity!="info" [$__range]))',
-                {"security_rule_name": "Rule", "agent_id": "Agent", "Value": "Alerts"}), 7, 8)
+                {"security_rule_name": "Rule", "agent_id": "Agent", "Value": "Alerts"}, blanks={"Agent": "main thread"}), 7, 8)
     b.add(logs("Alert feed", f'{alerts} | artex_alert_severity!="info" {js(msg="body")} '
                              f'| line_format "{{{{.artex_alert_severity}}}}  {{{{.security_rule_name}}}}  '
                              f'{{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"'),
@@ -222,9 +219,10 @@ def alert_panels(b, alerts, title_prefix=""):
 
 
 def heartbeat_stat(b, stream):
-    b.add(stat("Audit heartbeats (10m)", LOKI, f'sum(count_over_time({stream_sel(stream)} | kind="heartbeat" [10m]))',
-               thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 10}],
-               desc=f"The {stream} stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped."), 4, 4)
+    b.add(stat("Heartbeats (10m)", LOKI, f'sum(count_over_time({stream_sel(stream)} | kind="heartbeat" [10m]))',
+               thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 8}],
+               desc=f"The {stream} stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped "
+                    "(below 8 allows for scrape and ingest jitter)."), 4, 4)
 
 
 def raw_events(b, stream, title):
@@ -276,8 +274,8 @@ def egress():
                 {"method": "Method", "template": "Template", "Value": "Requests"}), 8, 10)
     b.add(ts("Outbound bytes by class", LOKI, [target(
         LOKI, f'sum by (cls) (sum_over_time({http} {js(cls="artex.destination_class", sz="http.request.body.size")} '
-              f'| unwrap sz [$__auto]))', "{{cls}}")], unit="decbytes", colors=CLASS_COLORS,
-        desc="Request body bytes. Large bodies to non-target hosts are the exfiltration signal."), 8, 10)
+              f'| unwrap sz [$__auto]))', "{{cls}}")], unit="decbytes", colors=CLASS_COLORS, log=True,
+        desc="Request body bytes, log scale. Large bodies to non-target hosts are the exfiltration signal."), 8, 10)
 
     b.row("Detections")
     alert_panels(b, alerts)
@@ -289,10 +287,11 @@ def egress():
         desc="Proxy attribution comes from a per-conversation proxy credential and is claimed, not verified."), 11, 9)
     b.add(table("Egress by identity and intent", LOKI,
                 f'sum by (artex_identity, artex_intent_id) (count_over_time({http} [$__range]))',
-                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Requests"}), 7, 9)
-    b.add(bargauge("Unrecorded tunnels by host", LOKI,
-                   f'sum by (server) (count_over_time({tgt} | kind="tunnel" {TASK} '
-                   f'{js(server="server.address")} [$__auto]))', "{{server}}"), 6, 9)
+                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Requests"},
+                blanks={"Intent": "none"}), 7, 9)
+    b.add(table("Unrecorded tunnels by host", LOKI,
+                f'sum by (server) (count_over_time({tgt} | kind="tunnel" {TASK} '
+                f'{js(server="server.address")} [$__range]))', {"server": "Host", "Value": "Tunnels"}), 6, 9)
 
     b.row("Raw events")
     raw_events(b, "target", "Target stream records")
@@ -325,19 +324,20 @@ def agent():
     b.row("MCP tool calls")
     b.add(ts("Calls by tool", LOKI, [target(
         LOKI, f'topk(8, sum by (tool) (count_over_time({calls} {js(tool="gen_ai.tool.name")} [$__auto])))', "{{tool}}")],
-        stack=True, bars=True), 12, 8)
+        stack=True, bars=True), 11, 8)
     b.add(table("Calls by agent and tool", LOKI,
                 f'sum by (agent_id, tool) (count_over_time({calls} {js(tool="gen_ai.tool.name")} [$__range]))',
-                {"agent_id": "Agent", "tool": "Tool", "Value": "Calls"}), 6, 8)
-    b.add(bargauge("Failures by tool", LOKI,
-                   f'sum by (tool) (count_over_time({calls} {js(tool="gen_ai.tool.name", err="error.type")} '
-                   f'| err!="" [$__auto]))', "{{tool}}"), 6, 8)
+                {"agent_id": "Agent", "tool": "Tool", "Value": "Calls"}, blanks={"Agent": "main thread"}), 7, 8)
+    b.add(table("Failures by tool", LOKI,
+                f'sum by (tool) (count_over_time({calls} {js(tool="gen_ai.tool.name", err="error.type")} '
+                f'| err!="" [$__range]))', {"tool": "Tool", "Value": "Failures"}), 6, 8)
     b.add(ts("Tool call duration, p95", LOKI, [target(
         LOKI, f'quantile_over_time(0.95, {calls} {js(tool="gen_ai.tool.name", d="artex.duration_ns")} '
               f'| unwrap d [$__auto]) by (tool)', "{{tool}}")], unit="ns"), 12, 8)
     b.add(table("Calls by identity and intent", LOKI,
                 f'sum by (artex_identity, artex_intent_id) (count_over_time({calls} [$__range]))',
-                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Calls"}), 12, 8)
+                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Calls"},
+                blanks={"Intent": "none"}), 12, 8)
 
     b.row("Hooks")
     b.add(ts("Hook decisions", LOKI, [target(
@@ -397,20 +397,25 @@ def anthropic():
               f'| unwrap t [$__auto]) by (model)', "{{model}}")], unit="ns"), 12, 8)
 
     b.row("Tokens")
-    b.add(ts("Tokens by type", LOKI, [
-        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.input_tokens")} | unwrap t [$__auto]))', "input"),
-        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.output_tokens")} | unwrap t [$__auto]))', "output", ref="B"),
-        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.cache_read.input_tokens")} | unwrap t [$__auto]))',
-               "cache read", ref="C")],
-        colors={"input": "blue", "output": "green", "cache read": "purple"},
-        desc="Input includes cached tokens, so cache read is a share of input rather than an addition."), 12, 8)
+    def tokens(field):
+        return f'sum(sum_over_time({ok} {js(t=field)} | unwrap t [$__auto]))'
+
+    tok = ts("Tokens by type", LOKI, [
+        target(LOKI, tokens("gen_ai.usage.cache_read.input_tokens"), "cache read"),
+        target(LOKI, f'{tokens("gen_ai.usage.input_tokens")} - {tokens("gen_ai.usage.cache_read.input_tokens")}',
+               "uncached input", ref="B"),
+        target(LOKI, tokens("gen_ai.usage.output_tokens"), "output", ref="C")],
+        log=True, colors={"uncached input": "blue", "output": "green", "cache read": "purple"},
+        desc="Input tokens split into the part read from the prompt cache and the rest, plus output. Log scale.")
+    tok["interval"] = "5m"
+    b.add(tok, 10, 8)
     b.add(table("Tokens by agent", LOKI,
                 f'sum by (agent_id, model) (sum_over_time({ok} '
                 f'{js(model="gen_ai.request.model", t="gen_ai.usage.output_tokens")} | unwrap t [$__range]))',
-                {"agent_id": "Agent", "model": "Model", "Value": "Output tokens"}), 7, 8)
+                {"agent_id": "Agent", "model": "Model", "Value": "Output"}, blanks={"Agent": "main thread"}), 8, 8)
     b.add(pie("Finish reasons", LOKI,
               f'sum by (reason) (count_over_time({ok} | json reason=`["gen_ai.response.finish_reasons"][0]` [$__auto]))',
-              "{{reason}}"), 5, 8)
+              "{{reason}}"), 6, 8)
     return dashboard("artex-anthropic", "ARTEX model API",
                      "Anthropic API traffic from the ARTEX anthropic stream (draft artex.audit/v1).",
                      b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "anthropic"])
@@ -438,8 +443,9 @@ def operations():
     b.add(stat("Tool calls/s", PROM, r("mcp_calls"), unit="reqps", graph=True), 4, 4)
     b.add(stat("Active intents", PROM, f'sum({prom("intents")}{{job=~"$job", instance=~"$instance", artex_intent_state=~"open|claimed"}})',
                graph=True), 3, 4)
-    b.add(stat("Dropped audit events (1h)", PROM, f"sum(increase({prom('audit_dropped')}{j}[1h]))",
-               thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}]), 3, 4)
+    b.add(stat("Dropped (1h)", PROM, f"sum(increase({prom('audit_dropped')}{j}[1h]))",
+               thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+               desc="Audit records dropped in the last hour."), 3, 4)
     b.add(stat("Version", PROM, f'max by (service_version) ({prom("build_info")}{j})', color="text",
                legend="{{service_version}}", text="name"), 3, 4)
 
@@ -452,8 +458,9 @@ def operations():
     b.add(ts("Throughput", PROM, [target(PROM, r("proxy_bytes", "network_io_direction"), "{{network_io_direction}}")],
              unit="Bps", colors={"transmit": "orange", "receive": "blue"}), 8, 8)
     b.add(ts("Active connections", PROM, [target(PROM, g("proxy_connections"), "connections")]), 8, 7)
-    b.add(ts("Unrecorded tunnels", PROM, [target(PROM, r("proxy_tunnels", "artex_tunnel_reason", window="5m"),
-                                                 "{{artex_tunnel_reason}}")], unit="reqps", bars=True), 8, 7)
+    b.add(ts("Unrecorded tunnels (15m)", PROM, [target(
+        PROM, f"sum by (artex_tunnel_reason) (increase({prom('proxy_tunnels')}{j}[15m]))", "{{artex_tunnel_reason}}")],
+        bars=True), 8, 7)
     b.add(ts("Alerts by rule", PROM, [target(PROM, f"sum by (security_rule_name) (increase({prom('alerts')}{j}[5m]))",
                                              "{{security_rule_name}}")], bars=True, stack=True), 8, 7)
 

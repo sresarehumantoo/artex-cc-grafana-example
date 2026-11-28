@@ -128,6 +128,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -187,6 +188,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -254,6 +256,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -313,6 +316,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -372,6 +376,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -431,6 +436,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -809,7 +815,7 @@
     {
       "type": "timeseries",
       "title": "Tokens by type",
-      "description": "Input includes cached tokens, so cache read is a share of input rather than an addition.",
+      "description": "Input tokens split into the part read from the prompt cache and the rest, plus output. Log scale.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -821,8 +827,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.input_tokens\"]` | unwrap t [$__auto]))",
-          "legendFormat": "input",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.cache_read.input_tokens\"]` | unwrap t [$__auto]))",
+          "legendFormat": "cache read",
           "queryType": "range"
         },
         {
@@ -831,8 +837,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.output_tokens\"]` | unwrap t [$__auto]))",
-          "legendFormat": "output",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.input_tokens\"]` | unwrap t [$__auto])) - sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.cache_read.input_tokens\"]` | unwrap t [$__auto]))",
+          "legendFormat": "uncached input",
           "queryType": "range"
         },
         {
@@ -841,8 +847,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.cache_read.input_tokens\"]` | unwrap t [$__auto]))",
-          "legendFormat": "cache read",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.output_tokens\"]` | unwrap t [$__auto]))",
+          "legendFormat": "output",
           "queryType": "range"
         }
       ],
@@ -865,15 +871,19 @@
               "mode": "none",
               "group": "A"
             },
-            "axisSoftMin": 0,
-            "barAlignment": 0
+            "axisSoftMin": null,
+            "barAlignment": 0,
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
           }
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "input"
+              "options": "uncached input"
             },
             "properties": [
               {
@@ -929,10 +939,11 @@
           "sort": "desc"
         }
       },
+      "interval": "5m",
       "id": 13,
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 10,
         "x": 0,
         "y": 22
       }
@@ -967,7 +978,7 @@
             "renameByName": {
               "agent_id": "Agent",
               "model": "Model",
-              "Value #A": "Output tokens"
+              "Value #A": "Output"
             },
             "indexByName": {
               "agent_id": 0,
@@ -988,7 +999,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Output tokens"
+              "options": "Output"
             },
             "properties": [
               {
@@ -1003,6 +1014,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "main thread",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "main thread",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1013,7 +1065,7 @@
         "cellHeight": "sm",
         "sortBy": [
           {
-            "displayName": "Output tokens",
+            "displayName": "Output",
             "desc": true
           }
         ]
@@ -1021,8 +1073,8 @@
       "id": 14,
       "gridPos": {
         "h": 8,
-        "w": 7,
-        "x": 12,
+        "w": 8,
+        "x": 10,
         "y": 22
       }
     },
@@ -1080,8 +1132,8 @@
       "id": 15,
       "gridPos": {
         "h": 8,
-        "w": 5,
-        "x": 19,
+        "w": 6,
+        "x": 18,
         "y": 22
       }
     }

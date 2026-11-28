@@ -129,6 +129,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -188,6 +189,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -251,6 +253,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -314,6 +317,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -377,6 +381,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -416,8 +421,8 @@
     },
     {
       "type": "stat",
-      "title": "Audit heartbeats (10m)",
-      "description": "The target stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped.",
+      "title": "Heartbeats (10m)",
+      "description": "The target stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped (below 8 allows for scrape and ingest jitter).",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -440,6 +445,7 @@
           "color": {
             "mode": "thresholds"
           },
+          "noValue": "0",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -449,7 +455,7 @@
               },
               {
                 "color": "green",
-                "value": 10
+                "value": 8
               }
             ]
           }
@@ -793,6 +799,14 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
               }
             ]
           },
@@ -918,6 +932,14 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
               }
             ]
           }
@@ -944,7 +966,7 @@
     {
       "type": "timeseries",
       "title": "Outbound bytes by class",
-      "description": "Request body bytes. Large bodies to non-target hosts are the exfiltration signal.",
+      "description": "Request body bytes, log scale. Large bodies to non-target hosts are the exfiltration signal.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -980,8 +1002,12 @@
               "mode": "none",
               "group": "A"
             },
-            "axisSoftMin": 0,
-            "barAlignment": 0
+            "axisSoftMin": null,
+            "barAlignment": 0,
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
           }
         },
         "overrides": [
@@ -1331,6 +1357,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "main thread",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "main thread",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1534,6 +1601,47 @@
                 "value": {
                   "mode": "continuous-BlPu"
                 }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Intent"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "none",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "none",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1558,7 +1666,7 @@
       }
     },
     {
-      "type": "bargauge",
+      "type": "table",
       "title": "Unrecorded tunnels by host",
       "description": "",
       "datasource": {
@@ -1572,36 +1680,77 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (server) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"tunnel\" | artex_task_id=~\"$task\" | json server=`[\"server.address\"]` [$__auto]))",
-          "legendFormat": "{{server}}",
-          "queryType": "range"
+          "expr": "sum by (server) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"tunnel\" | artex_task_id=~\"$task\" | json server=`[\"server.address\"]` [$__range]))",
+          "legendFormat": "",
+          "queryType": "instant"
         }
       ],
-      "maxDataPoints": 60,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "server": "Host",
+              "Value #A": "Tunnels"
+            },
+            "indexByName": {
+              "server": 0,
+              "Value #A": 1
+            }
+          }
+        }
+      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "continuous-BlPu"
-          },
-          "min": 0
+          "custom": {
+            "align": "auto",
+            "filterable": false
+          }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tunnels"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "continuous-BlPu"
+                }
+              },
+              {
+                "id": "custom.minWidth",
+                "value": 150
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "orientation": "horizontal",
-        "displayMode": "gradient",
-        "showUnfilled": true,
-        "valueMode": "color",
-        "namePlacement": "left",
-        "sizing": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "sum"
-          ],
-          "fields": "",
-          "values": false
-        }
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Tunnels",
+            "desc": true
+          }
+        ]
       },
       "id": 21,
       "gridPos": {
