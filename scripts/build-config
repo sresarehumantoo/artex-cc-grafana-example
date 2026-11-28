@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Generate the Grafana dashboards and Prometheus rules.
+
+Metric names come from metric_names.py, so a rename there is picked up by
+re-running this script. CI fails if the committed output is stale.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from metric_names import prom  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOKI = {"type": "loki", "uid": "${datasource}"}
+PROM = {"type": "prometheus", "uid": "${prometheus}"}
+SEL = '{service_name="artex-cc", host=~"$host"}'
+TASK = '| artex_task_id=~"$task"'
+
+CLASS_COLORS = {"target": "green", "infra": "blue", "other": "red"}
+LEVEL_COLORS = {"CRITICAL": "red", "WARN": "orange", "INFO": "blue"}
+
+
+class Board:
+    def __init__(self):
+        self.panels = []
+        self.y = 0
+        self.x = 0
+        self.row_h = 0
+        self.next_id = 1
+
+    def row(self, title):
+        self._newline()
+        self.panels.append({"type": "row", "title": title, "collapsed": False, "id": self._id(),
+                            "gridPos": {"h": 1, "w": 24, "x": 0, "y": self.y}, "panels": []})
+        self.y += 1
+
+    def add(self, panel, w, h):
+        if self.x + w > 24:
+            self._newline()
+        panel["id"] = self._id()
+        panel["gridPos"] = {"h": h, "w": w, "x": self.x, "y": self.y}
+        self.panels.append(panel)
+        self.x += w
+        self.row_h = max(self.row_h, h)
+
+    def _newline(self):
+        self.y += self.row_h
+        self.x = 0
+        self.row_h = 0
+
+    def _id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+
+def target(ds, expr, legend="", instant=False, ref="A", fmt=None):
+    t = {"refId": ref, "datasource": ds, "expr": expr, "legendFormat": legend}
+    if ds is LOKI:
+        t["queryType"] = "instant" if instant else "range"
+    else:
+        t["instant"] = instant
+        t["range"] = not instant
+    if fmt:
+        t["format"] = fmt
+    return t
+
+
+def overrides_by_name(colors):
+    return [{"matcher": {"id": "byName", "options": k},
+             "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": v}}]}
+            for k, v in colors.items()]
+
+
+def stat(title, ds, expr, unit="short", color="blue", thresholds=None, desc="", graph=False, legend="",
+         text="value"):
+    steps = thresholds or [{"color": color, "value": None}]
+    return {
+        "type": "stat", "title": title, "description": desc, "datasource": ds,
+        "targets": [target(ds, expr, legend=legend, instant=not graph)],
+        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "thresholds"},
+                                     "thresholds": {"mode": "absolute", "steps": steps}}, "overrides": []},
+        "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+                    "colorMode": "background_solid" if thresholds else "value",
+                    "graphMode": "area" if graph else "none", "textMode": text, "justifyMode": "center"},
+    }
+
+
+def ts(title, ds, targets, unit="short", stack=False, bars=False, colors=None, desc="", legend_calcs=None,
+       min_zero=True):
+    custom = {"drawStyle": "bars" if bars else "line", "lineWidth": 1 if bars else 2,
+              "fillOpacity": 80 if bars else (35 if stack else 12), "gradientMode": "opacity",
+              "showPoints": "never", "spanNulls": True, "lineInterpolation": "smooth",
+              "stacking": {"mode": "normal" if stack else "none", "group": "A"},
+              "axisSoftMin": 0 if min_zero else None, "barAlignment": 0}
+    return {
+        "type": "timeseries", "title": title, "description": desc, "datasource": ds,
+        "targets": targets, "maxDataPoints": 90 if bars else 240,
+        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "palette-classic"}, "custom": custom},
+                        "overrides": overrides_by_name(colors or {})},
+        "options": {"legend": {"displayMode": "table" if legend_calcs else "list", "placement": "bottom",
+                               "calcs": legend_calcs or [], "showLegend": True},
+                    "tooltip": {"mode": "multi", "sort": "desc"}},
+    }
+
+
+def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None):
+    rename = {("Value #A" if k == "Value" else k): v for k, v in rename.items()}
+    org = {"excludeByName": {"Time": True}, "renameByName": rename,
+           "indexByName": {k: i for i, k in enumerate(rename)}}
+    value_col = rename["Value #A"]
+    overrides = [{"matcher": {"id": "byName", "options": col},
+                  "properties": [{"id": "unit", "value": u}]} for col, u in (unit_cols or {}).items()]
+    overrides.append({"matcher": {"id": "byName", "options": value_col},
+                      "properties": [{"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic"}},
+                                     {"id": "color", "value": {"mode": "continuous-BlPu"}}]})
+    if colors:
+        col, mapping = colors
+        overrides.append({"matcher": {"id": "byName", "options": col},
+                          "properties": [{"id": "mappings", "value": [{"type": "value", "options": {
+                              k: {"color": v, "index": i} for i, (k, v) in enumerate(mapping.items())}}]},
+                                         {"id": "custom.cellOptions", "value": {"type": "color-text"}}]})
+    return {
+        "type": "table", "title": title, "description": desc, "datasource": ds,
+        "targets": [target(ds, expr, instant=True, fmt="table" if ds is PROM else None)],
+        "transformations": [{"id": "organize", "options": org}],
+        "fieldConfig": {"defaults": {"custom": {"align": "auto", "filterable": False}}, "overrides": overrides},
+        "options": {"showHeader": True, "cellHeight": "sm",
+                    "sortBy": [{"displayName": value_col, "desc": True}]},
+    }
+
+
+def logs(title, expr, desc=""):
+    return {
+        "type": "logs", "title": title, "description": desc, "datasource": LOKI,
+        "targets": [target(LOKI, expr)],
+        "options": {"showTime": True, "wrapLogMessage": True, "enableLogDetails": True,
+                    "sortOrder": "Descending", "dedupStrategy": "none", "prettifyLogMessage": False},
+    }
+
+
+def bargauge(title, ds, expr, legend, unit="short", desc=""):
+    return {
+        "type": "bargauge", "title": title, "description": desc, "datasource": ds,
+        "targets": [target(ds, expr, legend=legend)], "maxDataPoints": 60,
+        "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "continuous-BlPu"}, "min": 0}, "overrides": []},
+        "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": True,
+                    "valueMode": "color", "namePlacement": "left", "sizing": "auto",
+                    "reduceOptions": {"calcs": ["sum"], "fields": "", "values": False}},
+    }
+
+
+def pie(title, ds, expr, legend, colors=None, desc=""):
+    return {
+        "type": "piechart", "title": title, "description": desc, "datasource": ds,
+        "targets": [target(ds, expr, legend=legend)], "maxDataPoints": 60,
+        "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}}, "overrides": overrides_by_name(colors or {})},
+        "options": {"pieType": "donut", "legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"],
+                                                   "showLegend": True},
+                    "reduceOptions": {"calcs": ["sum"], "fields": "", "values": False},
+                    "tooltip": {"mode": "single"}},
+    }
+
+
+def ds_var(name, kind, label):
+    return {"name": name, "label": label, "type": "datasource", "query": kind, "hide": 0,
+            "current": {}, "options": [], "refresh": 1, "regex": ""}
+
+
+def host_var():
+    return {"name": "host", "label": "Host", "type": "query", "datasource": LOKI,
+            "query": {"label": "host", "stream": '{service_name="artex-cc"}', "type": 1, "refId": "LokiVariableQueryEditor-VariableQuery"},
+            "definition": 'label_values({service_name="artex-cc"},host)',
+            "includeAll": True, "allValue": ".*", "multi": True, "refresh": 2, "sort": 1,
+            "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "hide": 0, "options": [], "regex": ""}
+
+
+def task_var():
+    return {"name": "task", "label": "Task id (regex)", "type": "textbox", "query": ".*", "hide": 0,
+            "current": {"text": ".*", "value": ".*"}, "options": [{"selected": True, "text": ".*", "value": ".*"}]}
+
+
+def dashboard(uid, title, desc, board, variables, tags, links=None, time_from="now-6h"):
+    return {
+        "uid": uid, "title": title, "description": desc, "tags": tags,
+        "editable": True, "graphTooltip": 1, "schemaVersion": 39, "version": 1,
+        "time": {"from": time_from, "to": "now"}, "refresh": "30s", "timezone": "",
+        "fiscalYearStartMonth": 0, "liveNow": False, "weekStart": "",
+        "timepicker": {}, "annotations": {"list": []},
+        "templating": {"list": variables},
+        "links": links or [{"type": "dashboards", "tags": ["artex"], "asDropdown": True, "title": "ARTEX dashboards",
+                            "includeVars": True, "keepTime": True}],
+        "panels": board.panels,
+    }
+
+
+def egress():
+    b = Board()
+    http = f'{SEL} | kind="http" {TASK}'
+    alerts = f'{SEL} | kind="alert" {TASK}'
+    red = [{"color": "green", "value": None}, {"color": "red", "value": 1}]
+    amber = [{"color": "green", "value": None}, {"color": "orange", "value": 1}]
+
+    b.add(stat("Requests", LOKI, f"sum(count_over_time({http} [$__range]))", color="blue",
+               desc="HTTP requests recorded by the ARTEX proxy in the selected range."), 4, 4)
+    b.add(stat("Out of scope", LOKI,
+               f'sum(count_over_time({http} | json in_scope="artex.in_scope", cls="artex.destination_class" '
+               f'| in_scope="false" | cls="other" [$__range]))', thresholds=red,
+               desc="Requests to hosts that are neither in scope nor on the infrastructure allow-list."), 4, 4)
+    b.add(stat("Critical alerts", LOKI,
+               f'sum(count_over_time({alerts} | severity_text="CRITICAL" [$__range]))', thresholds=red), 4, 4)
+    b.add(stat("Warnings", LOKI,
+               f'sum(count_over_time({alerts} | severity_text="WARN" [$__range]))', thresholds=amber), 4, 4)
+    b.add(stat("Unrecorded tunnels", LOKI, f'sum(count_over_time({SEL} | kind="tunnel" {TASK} [$__range]))',
+               thresholds=amber, desc="CONNECTs ARTEX passed through without recording, usually a failed MITM handshake."), 4, 4)
+    b.add(stat("Audit heartbeats (10m)", LOKI, f'sum(count_over_time({SEL} | kind="heartbeat" [10m]))',
+               thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 10}],
+               desc="Both streams emit one heartbeat a minute. Red means ARTEX or the shipper stopped."), 4, 4)
+
+    b.row("Egress")
+    b.add(ts("Requests by destination class", LOKI, [target(
+        LOKI, f'sum by (cls) (count_over_time({http} | json cls="artex.destination_class" [$__auto]))', "{{cls}}")],
+        stack=True, bars=True, colors=CLASS_COLORS,
+        desc="target: in scope. infra: allow-listed tooling hosts. other: everything else."), 12, 8)
+    b.add(ts("Response status", LOKI, [target(
+        LOKI, f'sum by (status) (count_over_time({http} | json code="http.response.status_code" '
+              f'| label_format status="{{{{ substr 0 1 .code }}}}xx" [$__auto]))', "{{status}}")],
+        stack=True, bars=True, colors={"2xx": "green", "3xx": "blue", "4xx": "orange", "5xx": "red"}), 12, 8)
+    b.add(table("Top destinations", LOKI,
+                f'topk(15, sum by (server, cls) (count_over_time({http} | json server="server.address", '
+                f'cls="artex.destination_class" [$__range])))',
+                {"server": "Host", "cls": "Class", "Value": "Requests"}, colors=("Class", CLASS_COLORS)), 8, 10)
+    b.add(table("Top URL templates on targets", LOKI,
+                f'topk(15, sum by (method, template) (count_over_time({http} | json method="http.request.method", '
+                f'template="artex.url_template", cls="artex.destination_class" | cls="target" [$__range])))',
+                {"method": "Method", "template": "Template", "Value": "Requests"}), 8, 10)
+    b.add(ts("Outbound bytes by class", LOKI, [target(
+        LOKI, f'sum by (cls) (sum_over_time({http} | json cls="artex.destination_class", sz="http.request.body.size" '
+              f'| unwrap sz [$__auto]))', "{{cls}}")], unit="decbytes", colors=CLASS_COLORS,
+        desc="Request body bytes. Large bodies to non-target hosts are the exfiltration signal."), 8, 10)
+
+    b.row("Detections")
+    b.add(ts("Alerts by rule", LOKI, [target(
+        LOKI, f'sum by (rule_id) (count_over_time({alerts} [$__auto]))', "{{rule_id}}")], stack=True, bars=True), 12, 8)
+    b.add(pie("Alerts by severity", LOKI, f'sum by (severity_text) (count_over_time({alerts} [$__auto]))',
+              "{{severity_text}}", colors=LEVEL_COLORS), 5, 8)
+    b.add(table("Alerts by rule and agent", LOKI,
+                f'sum by (rule_id, agent_id) (count_over_time({alerts} | rule_id!="domain.new" [$__range]))',
+                {"rule_id": "Rule", "agent_id": "Agent", "Value": "Alerts"}), 7, 8)
+    b.add(logs("Alert feed", f'{alerts} | severity_text=~"CRITICAL|WARN" | json msg="message" '
+                             f'| line_format "{{{{.rule_id}}}}  {{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"'),
+          24, 9)
+
+    b.row("Attribution")
+    b.add(ts("Requests by agent", LOKI, [target(
+        LOKI, f'sum by (agent) (count_over_time({http} | label_format agent="{{{{ if .agent_id }}}}{{{{ .agent_id }}}}'
+              f'{{{{ else }}}}main thread{{{{ end }}}}" [$__auto]))', "{{agent}}")], stack=True), 11, 9)
+    b.add(table("Egress by identity and intent", LOKI,
+                f'sum by (artex_identity, artex_intent_id) (count_over_time({http} [$__range]))',
+                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Requests"}), 7, 9)
+    b.add(bargauge("MCP tool calls", LOKI,
+                   f'sum by (tool) (count_over_time({SEL} | kind="tool_call" {TASK} '
+                   f'| json tool="gen_ai.tool.name" [$__auto]))', "{{tool}}"), 6, 9)
+
+    b.row("Raw events")
+    b.add(logs("Egress events", f'{SEL} | stream="egress" | kind!="heartbeat" {TASK} | json msg="message" '
+                                f'| line_format "{{{{.kind}}}}  {{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"',
+               desc="One line per event; expand a line for the structured metadata, or remove the line_format "
+                    "stage to see the full JSON."), 24, 10)
+    return dashboard("artex-egress", "ARTEX egress audit",
+                     "Target egress, scope and detections from the ARTEX audit stream (draft artex.audit/v1).",
+                     b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "security", "egress"])
+
+
+def llm():
+    b = Board()
+    q = f'{SEL} | kind="llm_request" {TASK}'
+    ok = f'{q} | json code="http.response.status_code" | code < 400'
+    b.add(stat("Model requests", LOKI, f"sum(count_over_time({q} [$__range]))"), 4, 4)
+    b.add(stat("Error rate", LOKI,
+               f'sum(count_over_time({q} | json code="http.response.status_code" | code >= 400 [$__range])) '
+               f'/ sum(count_over_time({q} [$__range]))', unit="percentunit",
+               thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 0.02},
+                           {"color": "red", "value": 0.1}]), 4, 4)
+    b.add(stat("Output tokens", LOKI,
+               f'sum(sum_over_time({ok} | json t="gen_ai.usage.output_tokens" | unwrap t [$__range]))'), 4, 4)
+    b.add(stat("Input tokens", LOKI,
+               f'sum(sum_over_time({ok} | json t="gen_ai.usage.input_tokens" | unwrap t [$__range]))'), 4, 4)
+    b.add(stat("Cache read tokens", LOKI,
+               f'sum(sum_over_time({ok} | json t="artex.llm.cache_read_tokens" | unwrap t [$__range]))'), 4, 4)
+    b.add(stat("p95 latency", LOKI,
+               f'quantile_over_time(0.95, {ok} | json d="event.duration" | unwrap d [$__range]) by (service_name)',
+               unit="ns"), 4, 4)
+
+    b.row("Requests")
+    b.add(ts("Requests by model", LOKI, [target(
+        LOKI, f'sum by (model) (count_over_time({q} | json model="gen_ai.request.model" [$__auto]))', "{{model}}")],
+        stack=True, bars=True), 12, 8)
+    b.add(ts("Errors by type", LOKI, [target(
+        LOKI, f'sum by (err) (count_over_time({q} | json code="http.response.status_code", err="error.type" '
+              f'| code >= 400 [$__auto]))', "{{err}}")], bars=True,
+        colors={"rate_limit_error": "orange", "overloaded_error": "purple", "api_error": "red"}), 12, 8)
+    b.add(ts("Latency by model", LOKI, [
+        target(LOKI, f'quantile_over_time(0.5, {ok} | json model="gen_ai.request.model", d="event.duration" '
+                     f'| unwrap d [$__auto]) by (model)', "p50 {{model}}"),
+        target(LOKI, f'quantile_over_time(0.95, {ok} | json model="gen_ai.request.model", d="event.duration" '
+                     f'| unwrap d [$__auto]) by (model)', "p95 {{model}}", ref="B")], unit="ns"), 12, 8)
+    b.add(ts("Time to first token, p95", LOKI, [target(
+        LOKI, f'quantile_over_time(0.95, {ok} | json model="gen_ai.request.model", t="artex.llm.time_to_first_token_ms" '
+              f'| unwrap t [$__auto]) by (model)', "{{model}}")], unit="ms"), 12, 8)
+
+    b.row("Tokens")
+    b.add(ts("Tokens by type", LOKI, [
+        target(LOKI, f'sum(sum_over_time({ok} | json t="gen_ai.usage.input_tokens" | unwrap t [$__auto]))', "input"),
+        target(LOKI, f'sum(sum_over_time({ok} | json t="gen_ai.usage.output_tokens" | unwrap t [$__auto]))', "output", ref="B"),
+        target(LOKI, f'sum(sum_over_time({ok} | json t="artex.llm.cache_read_tokens" | unwrap t [$__auto]))', "cache read", ref="C")],
+        stack=True, colors={"input": "blue", "output": "green", "cache read": "purple"}), 12, 8)
+    b.add(table("Tokens by agent", LOKI,
+                f'sum by (agent_id, model) (sum_over_time({ok} | json model="gen_ai.request.model", '
+                f't="gen_ai.usage.output_tokens" | unwrap t [$__range]))',
+                {"agent_id": "Agent", "model": "Model", "Value": "Output tokens"}), 7, 8)
+    b.add(pie("Finish reasons", LOKI,
+              f'sum by (reason) (count_over_time({ok} | json reason="gen_ai.response.finish_reasons[0]" [$__auto]))',
+              "{{reason}}"), 5, 8)
+    return dashboard("artex-llm", "ARTEX model API",
+                     "Anthropic API traffic from the ARTEX llm audit stream (draft artex.audit/v1).",
+                     b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "llm"])
+
+
+def operations():
+    b = Board()
+    j = '{job=~"$job", instance=~"$instance"}'
+
+    def r(key, by="", extra="", window="$__rate_interval"):
+        sel = j if not extra else j[:-1] + ", " + extra + "}"
+        inner = f"rate({prom(key)}{sel}[{window}])"
+        return f"sum by ({by}) ({inner})" if by else f"sum({inner})"
+
+    def q95(key, by):
+        return (f"histogram_quantile(0.95, sum by (le, {by}) "
+                f"(rate({prom(key)}_bucket{j}[$__rate_interval])))")
+
+    def g(key, by=""):
+        return f"sum by ({by}) ({prom(key)}{j})" if by else f"sum({prom(key)}{j})"
+
+    b.add(stat("Up", PROM, f'min(up{j})', thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}]), 3, 4)
+    b.add(stat("Audit events/s", PROM, r("audit_events"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Proxy requests/s", PROM, r("egress_requests"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Tool calls/s", PROM, r("mcp_calls"), unit="reqps", graph=True), 4, 4)
+    b.add(stat("Active intents", PROM, f'sum({prom("intents")}{{job=~"$job", instance=~"$instance", artex_intent_state=~"open|claimed"}})',
+               graph=True), 3, 4)
+    b.add(stat("Dropped audit events (1h)", PROM, f"sum(increase({prom('audit_dropped')}{j}[1h]))",
+               thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}]), 3, 4)
+    b.add(stat("Version", PROM, f'max by (service_version) ({prom("build_info")}{j})', color="text",
+               legend="{{service_version}}", text="name"), 3, 4)
+
+    b.row("Proxy")
+    b.add(ts("Requests by destination class", PROM, [target(PROM, r("egress_requests", "artex_destination_class"),
+                                                            "{{artex_destination_class}}")],
+             unit="reqps", stack=True, colors=CLASS_COLORS), 8, 8)
+    b.add(ts("Request duration, p95", PROM, [target(PROM, q95("proxy_duration", "artex_destination_class"),
+                                                    "{{artex_destination_class}}")], unit="s", colors=CLASS_COLORS), 8, 8)
+    b.add(ts("Throughput", PROM, [target(PROM, r("proxy_bytes", "network_io_direction"), "{{network_io_direction}}")],
+             unit="Bps", colors={"transmit": "orange", "receive": "blue"}), 8, 8)
+    b.add(ts("Active connections", PROM, [target(PROM, g("proxy_connections"), "connections")]), 8, 7)
+    b.add(ts("Unrecorded tunnels", PROM, [target(PROM, r("proxy_tunnels", "artex_tunnel_reason", window="5m"),
+                                                 "{{artex_tunnel_reason}}")], unit="reqps", bars=True), 8, 7)
+    b.add(ts("Alerts by rule", PROM, [target(PROM, f"sum by (rule_id) (increase({prom('egress_alerts')}{j}[5m]))",
+                                             "{{rule_id}}")], bars=True, stack=True), 8, 7)
+
+    b.row("MCP tools")
+    b.add(ts("Calls by tool", PROM, [target(PROM, f"topk(8, {r('mcp_calls', 'gen_ai_tool_name')})", "{{gen_ai_tool_name}}")],
+             unit="reqps", stack=True), 8, 8)
+    b.add(ts("Error ratio", PROM, [target(PROM, r("mcp_calls", extra='event_outcome="failure"', window="15m") + " / " + r("mcp_calls", window="15m"),
+                                          "failure ratio")], unit="percentunit"), 8, 8)
+    b.add(ts("Duration by tool, p95", PROM, [target(PROM, f"topk(6, {q95('mcp_duration', 'gen_ai_tool_name')})",
+                                                    "{{gen_ai_tool_name}}")], unit="s"), 8, 8)
+
+    b.row("Intents and runner")
+    b.add(ts("Intents by state", PROM, [target(PROM, g("intents", "artex_intent_state"), "{{artex_intent_state}}")],
+             stack=True, colors={"open": "blue", "claimed": "green", "blocked": "red", "done": "purple"}), 8, 8)
+    b.add(ts("Intent transitions and expired leases", PROM, [
+        target(PROM, f"sum by (artex_intent_state) (increase({prom('intent_transitions')}{j}[15m]))", "{{artex_intent_state}}"),
+        target(PROM, f"sum(increase({prom('intent_lease_expired')}{j}[15m]))", "lease expired", ref="B")],
+        bars=True, colors={"lease expired": "red"}), 8, 8)
+    b.add(ts("Runner conversations and exits", PROM, [
+        target(PROM, g("runner_active"), "active conversations"),
+        target(PROM, f"sum by (artex_exit_reason) (increase({prom('runner_exits')}{j}[15m]))", "exit: {{artex_exit_reason}}",
+               ref="B")], colors={"exit: error": "red", "exit: killed": "purple", "active conversations": "green"}), 8, 8)
+
+    b.row("Store")
+    b.add(ts("Query duration, p95", PROM, [target(PROM, q95("store_duration", "db_operation_name"), "{{db_operation_name}}")],
+             unit="s"), 12, 7)
+    b.add(ts("Connection pool", PROM, [target(PROM, g("store_connections", "db_client_connection_state"),
+                                              "{{db_client_connection_state}}")], stack=True,
+             colors={"used": "orange", "idle": "green"}), 12, 7)
+
+    b.row("Model API")
+    b.add(ts("Tokens/s by model and type", PROM, [target(
+        PROM, f"sum by (gen_ai_request_model, gen_ai_token_type) (rate({prom('genai_tokens')}_sum{j}[$__rate_interval]))",
+        "{{gen_ai_request_model}} {{gen_ai_token_type}}")], stack=True), 12, 8)
+    b.add(ts("Request duration, p95", PROM, [target(
+        PROM, f"histogram_quantile(0.95, sum by (le, gen_ai_request_model) "
+              f"(rate({prom('genai_duration')}_bucket{{job=~\"$job\", instance=~\"$instance\", error_type=\"\"}}[$__rate_interval])))",
+        "{{gen_ai_request_model}}")], unit="s"), 12, 8)
+
+    b.row("Audit pipeline and exports")
+    b.add(ts("Audit events/s by stream", PROM, [target(PROM, r("audit_events", "artex_stream"), "{{artex_stream}}")],
+             unit="reqps"), 8, 8)
+    b.add(ts("Exported records/s", PROM, [target(PROM, r("export_records", "artex_exporter, event_outcome"),
+                                                 "{{artex_exporter}} {{event_outcome}}")], unit="reqps"), 8, 8)
+    b.add(ts("Export queue and write problems", PROM, [
+        target(PROM, g("export_queue", "artex_exporter"), "queue {{artex_exporter}}"),
+        target(PROM, f"sum(increase({prom('audit_dropped')}{j}[5m]))", "dropped (5m)", ref="B"),
+        target(PROM, f"sum(increase({prom('audit_write_errors')}{j}[5m]))", "write errors (5m)", ref="C")],
+        colors={"dropped (5m)": "red", "write errors (5m)": "dark-red"}), 8, 8)
+
+    variables = [
+        ds_var("prometheus", "prometheus", "Prometheus"),
+        {"name": "job", "label": "Job", "type": "query", "datasource": PROM,
+         "query": {"query": f"label_values({prom('build_info')}, job)", "refId": "PrometheusVariableQueryEditor-VariableQuery"},
+         "definition": f"label_values({prom('build_info')}, job)", "includeAll": True, "allValue": ".*", "multi": True,
+         "refresh": 2, "sort": 1, "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "hide": 0,
+         "options": [], "regex": ""},
+        {"name": "instance", "label": "Instance", "type": "query", "datasource": PROM,
+         "query": {"query": f'label_values({prom("build_info")}{{job=~"$job"}}, instance)',
+                   "refId": "PrometheusVariableQueryEditor-VariableQuery"},
+         "definition": f'label_values({prom("build_info")}{{job=~"$job"}}, instance)', "includeAll": True,
+         "allValue": ".*", "multi": True, "refresh": 2, "sort": 1,
+         "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "hide": 0, "options": [], "regex": ""},
+    ]
+    return dashboard("artex-operations", "ARTEX operations",
+                     "ARTEX's own metrics: proxy, MCP tools, intents, runner, store, model API and exports. "
+                     "Metric names are placeholders until ARTEX ships them.",
+                     b, variables, ["artex", "operations"], time_from="now-1h")
+
+
+def prom_rules():
+    a, d, w, x = prom("egress_alerts"), prom("audit_dropped"), prom("audit_write_errors"), prom("export_records")
+    q, le, ex = prom("export_queue"), prom("intent_lease_expired"), prom("runner_exits")
+    rules = [
+        ("ArtexDown", 'up{job="artex"} == 0', "2m", "critical",
+         "ARTEX metrics endpoint is down",
+         "Prometheus could not scrape {{ $labels.instance }} for 2 minutes. Check that artex-cc is running and the metrics listener is reachable."),
+        ("ArtexCriticalDetection", f'sum by (instance, rule_id) (increase({a}{{severity_text="CRITICAL"}}[5m])) > 0', None,
+         "critical", "ARTEX raised a critical detection ({{ $labels.rule_id }})",
+         "{{ $value | humanize }} critical {{ $labels.rule_id }} alerts in the last 5 minutes on {{ $labels.instance }}. Open the ARTEX egress audit dashboard and check the alert feed."),
+        ("ArtexAuditDropping", f"sum by (instance, artex_stream) (increase({d}[10m])) > 0", None, "warning",
+         "ARTEX is dropping audit events",
+         "{{ $labels.artex_stream }} dropped {{ $value | humanize }} events in 10 minutes. The audit trail has gaps."),
+        ("ArtexAuditWriteErrors", f"sum by (instance, artex_stream) (increase({w}[10m])) > 0", None, "critical",
+         "ARTEX cannot write its audit file",
+         "{{ $labels.artex_stream }} had {{ $value | humanize }} write errors in 10 minutes. Check disk space and permissions on the audit directory."),
+        ("ArtexExportFailing",
+         f'sum by (instance, artex_exporter) (rate({x}{{event_outcome="failure"}}[10m])) '
+         f'/ sum by (instance, artex_exporter) (rate({x}[10m])) > 0.05', "10m", "warning",
+         "ARTEX export to {{ $labels.artex_exporter }} is failing",
+         "More than 5% of records to {{ $labels.artex_exporter }} failed over 10 minutes."),
+        ("ArtexExportBacklog", f"max by (instance, artex_exporter) ({q}) > 1000", "10m", "warning",
+         "ARTEX export queue is backing up", "{{ $labels.artex_exporter }} has {{ $value }} records queued."),
+        ("ArtexIntentLeasesExpiring", f"sum by (instance) (increase({le}[30m])) > 5", None, "warning",
+         "Intent claims are timing out",
+         "{{ $value | humanize }} intent leases expired in 30 minutes. Agents may be stalling or crashing mid-intent."),
+        ("ArtexRunnerErrors", f'sum by (instance) (increase({ex}{{artex_exit_reason="error"}}[15m])) > 3', None, "warning",
+         "Web UI runner processes are failing",
+         "{{ $value | humanize }} claude processes exited with an error in 15 minutes."),
+    ]
+    out = ["# Generated by scripts/build-config from scripts/metric_names.py. Do not edit by hand.",
+           "# Metric names are placeholders until ARTEX ships its metrics.", "", "groups:",
+           "  - name: artex", "    rules:"]
+    for name, expr, for_, sev, summary, desc in rules:
+        out += [f"      - alert: {name}", f"        expr: {json.dumps(expr)}"]
+        if for_:
+            out.append(f"        for: {for_}")
+        out += ["        labels:", f"          severity: {sev}", "          system: artex",
+                "        annotations:", f"          summary: {json.dumps(summary)}",
+                f"          description: {json.dumps(desc)}",
+                f"          runbook_url: \"https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#{name.lower()}\""]
+    return "\n".join(out) + "\n"
+
+
+def main():
+    outdir = os.path.join(ROOT, "grafana", "dashboards")
+    os.makedirs(outdir, exist_ok=True)
+    for name, d in (("artex-egress", egress()), ("artex-llm", llm()), ("artex-operations", operations())):
+        with open(os.path.join(outdir, f"{name}.json"), "w") as f:
+            json.dump(d, f, indent=2)
+            f.write("\n")
+    os.makedirs(os.path.join(ROOT, "prometheus", "rules"), exist_ok=True)
+    with open(os.path.join(ROOT, "prometheus", "rules", "artex.yml"), "w") as f:
+        f.write(prom_rules())
+
+
+if __name__ == "__main__":
+    main()
