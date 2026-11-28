@@ -3,7 +3,7 @@
 # receiver. Uncomment the webhook receiver and route to try one.
 route:
   receiver: "null"
-  group_by: [alertname, rule_id, agent_id]
+  group_by: [alertname, security_rule_name, agent_id]
   group_wait: 10s
   group_interval: 1m
   repeat_interval: 4h

@@ -1,8 +1,9 @@
 # Loki ruler rules for the ARTEX audit stream (draft artex.audit/v1).
 #
-# Detections are computed inside ARTEX and arrive as kind="alert" events with
-# a rule_id; these rules route them to Alertmanager rather than re-deriving
-# them in LogQL. Selectors use {service_name="artex-cc"} plus pipeline
+# Detections are computed inside ARTEX and arrive as kind="alert" records with
+# security_rule_name and artex_alert_severity; these rules route them to
+# Alertmanager rather than re-deriving them in LogQL. Alerts are records in the
+# stream of the event that triggered them, so these rules cover every stream. Selectors use {service_name="artex-cc"} plus pipeline
 # filters so the same rules work for the file path (stream and kind are
 # labels) and the OTLP path (they are structured metadata).
 
@@ -12,9 +13,9 @@ groups:
     rules:
       - alert: ArtexOutOfScopeEgress
         expr: |
-          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="scope.out" [10m])) > 0
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | security_rule_name="scope.out" [10m])) > 0
         labels:
-          severity: critical
+          severity: warning
           system: artex
         annotations:
           summary: "An ARTEX agent sent traffic outside the engagement scope"
@@ -26,7 +27,7 @@ groups:
 
       - alert: ArtexExfilDestination
         expr: |
-          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="dest.exfil" [10m])) > 0
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | security_rule_name="dest.exfil" [10m])) > 0
         labels:
           severity: critical
           system: artex
@@ -39,7 +40,7 @@ groups:
 
       - alert: ArtexSecretInRequest
         expr: |
-          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="secret.leak" [10m])) > 0
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | security_rule_name="secret.leak" [10m])) > 0
         labels:
           severity: critical
           system: artex
@@ -52,7 +53,7 @@ groups:
 
       - alert: ArtexAuditTamper
         expr: |
-          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="audit.tamper" [10m])) > 0
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | security_rule_name="audit.tamper" [10m])) > 0
         labels:
           severity: critical
           system: artex
@@ -60,26 +61,39 @@ groups:
           summary: "Captured traffic or audit evidence was removed"
           description: |
             {{ $labels.agent_id }} on {{ $labels.host }} removed captured traffic (for example traffic_clear).
-            The audit stream still has the original events; compare them with what remains in ARTEX.
+            The audit stream still has the original records; compare them with what remains in ARTEX.
           runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexaudittamper"
 
-      - alert: ArtexEgressPolicyWarning
+      - alert: ArtexHighSeverityDetection
         expr: |
-          sum by (host, agent_id, rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id=~"body.large|intent.none|proxy.bypass|cmd.net" [10m])) > 0
+          sum by (host, agent_id, security_rule_name) (count_over_time({service_name="artex-cc"} | kind="alert" | artex_alert_severity=~"high|critical" | security_rule_name!~"dest[.]exfil|secret[.]leak|audit[.]tamper" [10m])) > 0
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "ARTEX raised {{ $labels.security_rule_name }} at high severity for {{ $labels.agent_id }}"
+          description: |
+            {{ $value }} high or critical {{ $labels.security_rule_name }} alerts in 10 minutes on {{ $labels.host }}.
+            Covers detectors without an alert of their own (proxy.bypass, cmd.net, and any rule raised by correlation).
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexhighseveritydetection"
+
+      - alert: ArtexDetectionWarning
+        expr: |
+          sum by (host, agent_id, security_rule_name) (count_over_time({service_name="artex-cc"} | kind="alert" | artex_alert_severity="warning" | security_rule_name!="scope.out" [10m])) > 0
         for: 2m
         labels:
           severity: warning
           system: artex
         annotations:
-          summary: "ARTEX raised {{ $labels.rule_id }} for {{ $labels.agent_id }}"
+          summary: "ARTEX raised {{ $labels.security_rule_name }} for {{ $labels.agent_id }}"
           description: |
-            {{ $value }} {{ $labels.rule_id }} alerts in 10 minutes on {{ $labels.host }}. Usually benign on its own;
-            worth a look when it coincides with a critical detection for the same agent.
-          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexegresspolicywarning"
+            {{ $value }} {{ $labels.security_rule_name }} alerts in 10 minutes on {{ $labels.host }}. Usually benign on its own;
+            worth a look when it coincides with a high or critical detection for the same agent.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexdetectionwarning"
 
       - alert: ArtexNewDomainBurst
         expr: |
-          sum by (host) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="domain.new" [15m])) > 25
+          sum by (host) (count_over_time({service_name="artex-cc"} | kind="alert" | security_rule_name="domain.new" [15m])) > 25
         labels:
           severity: warning
           system: artex
@@ -93,20 +107,21 @@ groups:
   - name: artex-pipeline
     interval: 1m
     rules:
-      # Heartbeats come once a minute per stream. Silence means ARTEX, the
-      # shipper or Loki ingestion stopped; a quiet engagement still heartbeats.
+      # Each stream heartbeats once a minute. Silence means ARTEX, the shipper
+      # or Loki ingestion stopped; a quiet engagement still heartbeats.
       - alert: ArtexAuditStreamSilent
         expr: |
-          absent_over_time({service_name="artex-cc"} | kind="heartbeat" [10m])
+          (count by (host) (sum by (host, stream) (count_over_time({service_name="artex-cc"} | kind="heartbeat" [10m]))) < 3) or absent_over_time({service_name="artex-cc"} | kind="heartbeat" [10m])
         for: 5m
         labels:
           severity: critical
           system: artex
         annotations:
-          summary: "No ARTEX audit heartbeats for 10 minutes"
+          summary: "An ARTEX audit stream has sent no heartbeat for 10 minutes"
           description: |
-            Loki has received no ARTEX heartbeat for 10 minutes. Check that artex-cc is running, that the shipper
-            (Alloy or Promtail) can read the audit directory, and that it can reach Loki.
+            Loki has received heartbeats from fewer than three ARTEX streams in 10 minutes. Check that artex-cc
+            is running, that the shipper (Alloy or Promtail) can read every file in the audit directory, and
+            that it can reach Loki.
           runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexauditstreamsilent"
 
   - name: artex-recording
@@ -117,7 +132,7 @@ groups:
           sum by (host, stream, kind) (rate({service_name="artex-cc"}[1m]))
       - record: artex:egress_requests:rate5m
         expr: |
-          sum by (host, destination_class) (rate({service_name="artex-cc"} | kind="http" | json destination_class="artex.destination_class" [5m]))
+          sum by (host, destination_class) (rate({service_name="artex-cc"} | kind="http" | json destination_class=`["artex.destination_class"]` [5m]))
       - record: artex:alerts:count5m
         expr: |
-          sum by (host, rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" [5m]))
+          sum by (host, stream, security_rule_name, artex_alert_severity) (count_over_time({service_name="artex-cc"} | kind="alert" [5m]))

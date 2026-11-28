@@ -18,7 +18,8 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPECTED_LABELS = {"host", "job", "kind", "service_name", "stream"}
-LOKI_FIRING = {"ArtexOutOfScopeEgress", "ArtexExfilDestination", "ArtexSecretInRequest", "ArtexAuditTamper"}
+LOKI_FIRING = {"ArtexOutOfScopeEgress", "ArtexExfilDestination", "ArtexSecretInRequest", "ArtexAuditTamper",
+               "ArtexHighSeverityDetection"}
 PROM_FIRING = {"ArtexCriticalDetection"}
 failures = []
 
@@ -58,10 +59,10 @@ def wait_for(name, fn, timeout):
 
 def fixture_counts():
     c = collections.Counter()
-    for stream in ("egress", "llm"):
+    for stream in ("target", "agent", "anthropic"):
         for line in open(os.path.join(ROOT, "fixtures", "v1", f"{stream}.jsonl")):
             ev = json.loads(line)
-            c[(stream, ev["event"]["action"])] += 1
+            c[(stream, ev["event_name"].removeprefix("artex."))] += 1
     return c
 
 
@@ -84,16 +85,25 @@ def check_loki(base):
     labels = set(get(f"{base}/loki/api/v1/labels")["data"]) - {"__stream_shard__"}
     check("loki: label set is exactly host, job, kind, service_name, stream", labels == EXPECTED_LABELS, str(sorted(labels)))
 
-    r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"} | event_id=~".+" | artex_schema_version=~"1[.].*" [2h]))')
+    r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"} | log_record_uid=~".+" '
+                         '| artex_schema_version=~"1[.].*" | severity_text=~"INFO|WARN|ERROR" [2h]))')
     n = int(r[0]["value"][1]) if r else 0
-    check("loki: event_id and artex_schema_version are structured metadata on every line", n == total, f"{n}")
+    check("loki: log_record_uid, artex_schema_version and severity_text are structured metadata on every line",
+          n == total, f"{n}")
 
-    r = loki_query(base, 'sum by (rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" [2h]))')
-    rules = {m["metric"].get("rule_id") for m in r}
-    check("loki: rule_id structured metadata on alerts", None not in rules and len(rules) == 9, str(sorted(map(str, rules))))
+    want_alerts = {(s, k) for (s, k) in want if k == "alert"}
+    r = loki_query(base, 'sum by (stream, security_rule_name, artex_alert_severity) '
+                         '(count_over_time({service_name="artex-cc"} | kind="alert" [2h]))')
+    rules = {m["metric"].get("security_rule_name") for m in r}
+    sev = {m["metric"].get("artex_alert_severity") for m in r}
+    streams = {(m["metric"]["stream"], "alert") for m in r}
+    check("loki: security_rule_name and artex_alert_severity structured metadata on alerts",
+          None not in rules and len(rules) == 11 and None not in sev and streams == want_alerts,
+          f"{sorted(map(str, rules))} {sorted(map(str, sev))}")
 
-    r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"} | kind="llm_request" | session_id=~".+" [2h]))')
-    check("loki: session_id structured metadata on llm events", bool(r) and int(r[0]["value"][1]) > 0)
+    for stream, kind in (("anthropic", "model_request"), ("agent", "tool_call")):
+        r = loki_query(base, f'sum(count_over_time({{service_name="artex-cc"}} | kind="{kind}" | session_id=~".+" [2h]))')
+        check(f"loki: session_id structured metadata on {stream} records", bool(r) and int(r[0]["value"][1]) > 0)
 
 
 def check_rules(loki, prom, am):
