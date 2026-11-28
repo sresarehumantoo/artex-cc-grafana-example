@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""End-to-end checks for the standalone stack after the fixtures were replayed.
+
+Expects the stack to be running with REPLAY_ARGS="--fixtures /example/fixtures/v1"
+(fixtures only, shifted to now). Exits non-zero on the first failed group.
+"""
+
+import argparse
+import base64
+import collections
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXPECTED_LABELS = {"host", "job", "kind", "service_name", "stream"}
+LOKI_FIRING = {"ArtexOutOfScopeEgress", "ArtexExfilDestination", "ArtexSecretInRequest", "ArtexAuditTamper"}
+PROM_FIRING = {"ArtexCriticalDetection"}
+failures = []
+
+
+def get(url, auth=None, data=None):
+    req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if auth:
+        req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def loki_query(base, q):
+    res = get(f"{base}/loki/api/v1/query?" + urllib.parse.urlencode({"query": q}))
+    return res["data"]["result"]
+
+
+def check(name, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
+    if not ok:
+        failures.append(name)
+
+
+def wait_for(name, fn, timeout):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        ok, last = fn()
+        if ok:
+            check(name, True, last)
+            return
+        time.sleep(5)
+    check(name, False, last)
+
+
+def fixture_counts():
+    c = collections.Counter()
+    for stream in ("egress", "llm"):
+        for line in open(os.path.join(ROOT, "fixtures", "v1", f"{stream}.jsonl")):
+            ev = json.loads(line)
+            c[(stream, ev["event"]["action"])] += 1
+    return c
+
+
+def check_loki(base):
+    want = fixture_counts()
+    total = sum(want.values())
+
+    def ingested():
+        r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"}[2h]))')
+        n = int(r[0]["value"][1]) if r else 0
+        return n == total, f"{n} of {total} lines"
+
+    wait_for("loki: every fixture line ingested exactly once", ingested, 120)
+
+    got = {(m["metric"]["stream"], m["metric"]["kind"]): int(m["value"][1]) for m in loki_query(
+        base, 'sum by (stream, kind) (count_over_time({service_name="artex-cc"}[2h]))')}
+    check("loki: counts by stream and kind match fixtures", got == dict(want),
+          "" if got == dict(want) else f"got {got}")
+
+    labels = set(get(f"{base}/loki/api/v1/labels")["data"]) - {"__stream_shard__"}
+    check("loki: label set is exactly host, job, kind, service_name, stream", labels == EXPECTED_LABELS, str(sorted(labels)))
+
+    r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"} | event_id=~".+" | artex_schema_version=~"1[.].*" [2h]))')
+    n = int(r[0]["value"][1]) if r else 0
+    check("loki: event_id and artex_schema_version are structured metadata on every line", n == total, f"{n}")
+
+    r = loki_query(base, 'sum by (rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" [2h]))')
+    rules = {m["metric"].get("rule_id") for m in r}
+    check("loki: rule_id structured metadata on alerts", None not in rules and len(rules) == 9, str(sorted(map(str, rules))))
+
+    r = loki_query(base, 'sum(count_over_time({service_name="artex-cc"} | kind="llm_request" | session_id=~".+" [2h]))')
+    check("loki: session_id structured metadata on llm events", bool(r) and int(r[0]["value"][1]) > 0)
+
+
+def check_rules(loki, prom, am):
+    def loki_alerts():
+        firing = {a["labels"]["alertname"] for a in get(f"{loki}/prometheus/api/v1/alerts")["data"]["alerts"]
+                  if a["state"] == "firing"}
+        return LOKI_FIRING <= firing, f"firing: {sorted(firing)}"
+
+    wait_for("loki ruler: detection alerts firing", loki_alerts, 150)
+
+    groups = get(f"{loki}/prometheus/api/v1/rules")["data"]["groups"]
+    bad = [r["name"] for g in groups for r in g["rules"] if r.get("health") not in ("ok", "unknown")]
+    check("loki ruler: every rule healthy", not bad, ", ".join(bad))
+
+    def recorded():
+        r = get(f"{prom}/api/v1/query?" + urllib.parse.urlencode({"query": 'count by (__name__) ({__name__=~"artex:.+"})'}))
+        names = {m["metric"]["__name__"] for m in r["data"]["result"]}
+        return len(names) == 3, f"{sorted(names)}"
+
+    wait_for("prometheus: Loki recording rules remote-written", recorded, 150)
+
+    targets = get(f"{prom}/api/v1/targets")["data"]["activeTargets"]
+    down = [t["labels"]["job"] for t in targets if t["health"] != "up"]
+    check("prometheus: all scrape targets up", not down, ", ".join(down))
+
+    def prom_alerts():
+        firing = {a["labels"]["alertname"] for a in get(f"{prom}/api/v1/alerts")["data"]["alerts"] if a["state"] == "firing"}
+        return PROM_FIRING <= firing, f"firing: {sorted(firing)}"
+
+    wait_for("prometheus: metric alerts firing", prom_alerts, 120)
+
+    def routed():
+        names = {a["labels"]["alertname"] for a in get(f"{am}/api/v2/alerts")}
+        return (LOKI_FIRING | PROM_FIRING) <= names, f"{sorted(names)}"
+
+    wait_for("alertmanager: received Loki and Prometheus alerts", routed, 90)
+
+
+def substitute(expr, rng_s):
+    for k, v in {"$__range": f"{rng_s}s", "$__auto": "1m", "$__rate_interval": "1m", "${datasource}": "loki",
+                 "${prometheus}": "prometheus"}.items():
+        expr = expr.replace(k, v)
+    return re.sub(r"\$(host|task|job|instance)\b", ".*", expr)
+
+
+def panel_results(base, auth, names, allow_empty):
+    now = int(time.time() * 1000)
+    frm = now - 3600 * 1000
+    out = []
+    for uid in names:
+        dash = get(f"{base}/api/dashboards/uid/{uid}", auth)["dashboard"]
+        for p in dash["panels"]:
+            if p["type"] == "row":
+                continue
+            empty = True
+            errors = []
+            for t in p["targets"]:
+                ds_uid = "loki" if t["datasource"]["type"] == "loki" else "prometheus"
+                q = dict(t, expr=substitute(t["expr"], 3600), datasource={"type": t["datasource"]["type"], "uid": ds_uid},
+                         intervalMs=60000, maxDataPoints=500)
+                res = get(f"{base}/api/ds/query", auth, {"queries": [q], "from": str(frm), "to": str(now)})
+                r = res["results"][t["refId"]]
+                if r.get("error"):
+                    errors.append(r["error"])
+                for frame in r.get("frames", []):
+                    vals = frame.get("data", {}).get("values", [])
+                    if vals and any(len(v) for v in vals):
+                        empty = False
+            label = f"grafana: {uid} / {p['title']}"
+            if errors:
+                out.append((label, False, errors[0][:200]))
+            elif empty and p["title"] not in allow_empty:
+                out.append((label, False, "no data"))
+            else:
+                out.append((label, True, "no data (allowed)" if empty else ""))
+    return out
+
+
+def check_grafana(base, auth, allow_empty, timeout=240):
+    found = {d["uid"] for d in get(f"{base}/api/search?type=dash-db&tag=artex", auth)}
+    names = sorted(f[:-5] for f in os.listdir(os.path.join(ROOT, "grafana", "dashboards")))
+    check("grafana: all dashboards provisioned", set(names) <= found, str(sorted(found)))
+    # Rate panels need a few scrapes after the replay starts, so retry until they settle.
+    deadline = time.time() + timeout
+    while True:
+        results = panel_results(base, auth, names, allow_empty)
+        if all(ok for _, ok, _ in results) or time.time() > deadline:
+            break
+        time.sleep(15)
+    for label, ok, detail in results:
+        check(label, ok, detail)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--loki", default=os.environ.get("LOKI_URL", "http://localhost:3100"))
+    ap.add_argument("--prometheus", default=os.environ.get("PROMETHEUS_URL", "http://localhost:9090"))
+    ap.add_argument("--alertmanager", default=os.environ.get("ALERTMANAGER_URL", "http://localhost:9093"))
+    ap.add_argument("--grafana", default=os.environ.get("GRAFANA_URL", "http://localhost:3000"))
+    ap.add_argument("--grafana-auth", default="admin:" + os.environ.get("GRAFANA_ADMIN_PASSWORD", ""))
+    ap.add_argument("--allow-empty", action="append", default=[], help="panel title allowed to have no data")
+    ap.add_argument("--expect-lines", type=int,
+                    help="only check that Loki holds exactly this many ARTEX lines from the last 2 hours")
+    args = ap.parse_args()
+
+    if args.expect_lines is not None:
+        def counted():
+            r = loki_query(args.loki, 'sum(count_over_time({service_name="artex-cc"}[2h]))')
+            n = int(r[0]["value"][1]) if r else 0
+            return n == args.expect_lines, f"{n} of {args.expect_lines} lines"
+        wait_for("loki: line count matches the files written", counted, 120)
+        sys.exit(1 if failures else 0)
+
+    check_loki(args.loki)
+    check_rules(args.loki, args.prometheus, args.alertmanager)
+    check_grafana(args.grafana, args.grafana_auth, set(args.allow_empty))
+    print(f"\n{len(failures)} failed" if failures else "\nall checks passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
