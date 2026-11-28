@@ -1,0 +1,67 @@
+# Promtail equivalent of alloy/artex.alloy, for stacks that still run Promtail.
+# Copy the artex job into an existing scrape_configs list, or run this file with
+#   promtail -config.file=promtail.yml -config.expand-env=true
+# Promtail is deprecated in favor of Alloy; `alloy convert --source-format=promtail`
+# turns this file into Alloy syntax.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /var/lib/promtail/positions.yaml
+
+clients:
+  - url: ${LOKI_PUSH_URL:-http://localhost:3100/loki/api/v1/push}
+
+scrape_configs:
+  - job_name: artex
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: artex
+          service_name: artex-cc
+          host: ${ARTEX_HOST_LABEL:-artex}
+          # Active files only; rotated *.jsonl.<stamp> files must not match.
+          __path__: ${ARTEX_AUDIT_DIR:-/var/lib/artex/audit}/*.jsonl
+    pipeline_stages:
+      - match:
+          selector: '{job="artex"} !~ "schema_version.: ?.1[.]"'
+          action: drop
+          drop_counter_reason: artex_unsupported_schema
+      - json:
+          expressions:
+            ts: timestamp
+            stream: artex.stream
+            kind: event.action
+            event_id: event.id
+            severity_text: severity_text
+            rule_id: rule.id
+            artex_schema_version: artex.schema_version
+            artex_engagement_id: artex.engagement_id
+            artex_task_id: artex.task_id
+            artex_intent_id: artex.intent_id
+            artex_identity: artex.identity
+            session_id: session.id
+            agent_id: agent_id
+            parent_agent_id: parent_agent_id
+      - timestamp:
+          source: ts
+          format: RFC3339Nano
+      - labels:
+          stream:
+          kind:
+      - structured_metadata:
+          event_id:
+          severity_text:
+          rule_id:
+          artex_schema_version:
+          artex_engagement_id:
+          artex_task_id:
+          artex_intent_id:
+          artex_identity:
+          session_id:
+          agent_id:
+          parent_agent_id:
+      - labeldrop:
+          - filename
