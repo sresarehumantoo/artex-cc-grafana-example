@@ -20,7 +20,7 @@ INCIDENTS = ["scope.out", "dest.exfil", "body.large", "secret.leak", "intent.non
 
 def main():
     rng = random.Random(20261120)
-    em = a.Emitter("artex-demo-01", "0.9.0", rng, engagement_id=w.ENGAGEMENT_ID)
+    em = a.Emitter("artex-demo-01", a.SERVICE_VERSION, rng, engagement_id=w.ENGAGEMENT_ID)
     wl = w.Workload(em, rng)
     lines = {s: [] for s in a.STREAMS}
     t = START

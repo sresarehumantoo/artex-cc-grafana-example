@@ -71,7 +71,7 @@ class Metrics:
         self.hist = {}
         self.rng = random.Random(7)
         self.history = {}
-        self.inc("build_info", {"service_version": "0.9.0", "artex_schema_version": a.SCHEMA_VERSION}, 1)
+        self.inc("build_info", {"service_version": a.SERVICE_VERSION, "artex_schema_version": a.SCHEMA_VERSION}, 1)
         # Series start at zero so the first increase is visible to rate() and increase().
         for rule, (_, _, level) in a.RULES.items():
             self.inc("alerts", {"security_rule_name": rule, "artex_alert_severity": level}, 0)
@@ -259,7 +259,7 @@ class Synth:
         self.writer = writer
         self.rate = rate
         self.rng = random.Random(seed)
-        self.em = a.Emitter(a.default_instance_id(), "0.9.0", self.rng, engagement_id=w.ENGAGEMENT_ID)
+        self.em = a.Emitter(a.default_instance_id(), a.SERVICE_VERSION, self.rng, engagement_id=w.ENGAGEMENT_ID)
         self.wl = w.Workload(self.em, self.rng)
         self.start = start
         self.next_hb = start

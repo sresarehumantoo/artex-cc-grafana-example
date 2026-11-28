@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 
 SCHEMA_VERSION = "1.0.0-draft"
+SERVICE_VERSION = "0.7.2"
 SERVICE_NAME = "artex-cc"
 
 STREAMS = ("target", "agent", "anthropic")
