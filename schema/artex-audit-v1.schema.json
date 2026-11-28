@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://artex-cc.com/schema/artex-audit-v1.schema.json",
+  "title": "ARTEX audit event, v1 (DRAFT)",
+  "description": "DRAFT contract for one line of an ARTEX audit JSONL file. ARTEX does not emit this yet; it is the shape ARTEX is expected to adopt. Field names follow OpenTelemetry semantic conventions where one exists (url.*, server.*, client.*, http.*, user_agent.*, gen_ai.*, session.id, error.type, service.*), the alert fields use event.* and rule.*, agent identity uses Claude Code's attribute names (session.id, agent_id, parent_agent_id), and ARTEX-only fields live under artex.*. On the OTLP path, service.name, service.version, service.instance.id and artex.engagement_id are resource attributes, every other key is a log record attribute, and the record event name is artex.<stream>.<event.action>.",
+  "type": "object",
+  "required": ["timestamp", "severity_text", "message", "event", "service", "artex"],
+  "properties": {
+    "timestamp": {"type": "string", "format": "date-time", "pattern": "Z$", "description": "Event time, RFC 3339 UTC with fractional seconds."},
+    "severity_text": {"enum": ["INFO", "WARN", "CRITICAL"]},
+    "message": {"type": "string", "maxLength": 1024, "description": "Short human summary. Never contains bodies or secrets."},
+    "event": {
+      "type": "object",
+      "required": ["id", "sequence", "kind", "module", "dataset", "action"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "ULID, unique per event, for dedupe."},
+        "sequence": {"type": "integer", "minimum": 1, "description": "Monotonic per process and stream; a gap means lost events."},
+        "kind": {"enum": ["event", "alert", "metric"]},
+        "module": {"const": "artex"},
+        "dataset": {"enum": ["artex.egress", "artex.llm"]},
+        "action": {"enum": ["http", "tunnel", "tool_call", "hook", "alert", "heartbeat", "llm_request"]},
+        "outcome": {"enum": ["success", "failure", "unknown"]},
+        "duration": {"type": "integer", "minimum": 0, "description": "Nanoseconds."},
+        "severity": {"type": "integer", "minimum": 1, "maximum": 24, "description": "OTel severity number, set on alerts."},
+        "reason": {"type": "string", "maxLength": 512}
+      },
+      "additionalProperties": false
+    },
+    "service": {
+      "type": "object",
+      "required": ["name", "version", "instance"],
+      "properties": {
+        "name": {"const": "artex-cc"},
+        "version": {"type": "string"},
+        "instance": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}, "additionalProperties": false}
+      },
+      "additionalProperties": false
+    },
+    "session": {"type": "object", "properties": {"id": {"type": "string"}}, "additionalProperties": false},
+    "agent_id": {"type": "string", "description": "Claude Code agent_id of the subagent that acted; absent for the main thread."},
+    "parent_agent_id": {"type": "string"},
+    "url": {
+      "type": "object",
+      "properties": {
+        "full": {"type": "string"},
+        "scheme": {"type": "string"},
+        "domain": {"type": "string"},
+        "path": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "server": {
+      "type": "object",
+      "required": ["address"],
+      "properties": {"address": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}},
+      "additionalProperties": false
+    },
+    "client": {"type": "object", "properties": {"address": {"type": "string"}}, "additionalProperties": false},
+    "http": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "properties": {
+            "method": {"type": "string"},
+            "body": {"type": "object", "properties": {"size": {"type": "integer", "minimum": 0}}, "additionalProperties": false}
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "properties": {
+            "status_code": {"type": "integer", "minimum": 100, "maximum": 599},
+            "body": {"type": "object", "properties": {"size": {"type": "integer", "minimum": 0}}, "additionalProperties": false}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "user_agent": {"type": "object", "properties": {"original": {"type": "string"}}, "additionalProperties": false},
+    "error": {"type": "object", "properties": {"type": {"type": "string"}}, "additionalProperties": false},
+    "rule": {
+      "type": "object",
+      "required": ["id", "name", "ruleset"],
+      "properties": {
+        "id": {"$ref": "#/$defs/rule_id"},
+        "name": {"type": "string"},
+        "ruleset": {"const": "artex"}
+      },
+      "additionalProperties": false
+    },
+    "gen_ai": {
+      "type": "object",
+      "properties": {
+        "provider": {"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": false},
+        "operation": {"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": false},
+        "request": {"type": "object", "properties": {"model": {"type": "string"}}, "additionalProperties": false},
+        "response": {
+          "type": "object",
+          "properties": {
+            "model": {"type": "string"},
+            "id": {"type": "string"},
+            "finish_reasons": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": false
+        },
+        "usage": {
+          "type": "object",
+          "properties": {"input_tokens": {"type": "integer", "minimum": 0}, "output_tokens": {"type": "integer", "minimum": 0}},
+          "additionalProperties": false
+        },
+        "tool": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string"},
+            "call": {"type": "object", "properties": {"id": {"type": "string"}}, "additionalProperties": false}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "artex": {
+      "type": "object",
+      "required": ["schema_version", "stream"],
+      "properties": {
+        "schema_version": {"type": "string", "pattern": "^1\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?$", "description": "Semver. Minor versions only add optional fields; a new major gets a new schema file."},
+        "stream": {"enum": ["egress", "llm"], "description": "Equals the file the line is in."},
+        "engagement_id": {"type": "string"},
+        "task_id": {"type": "string"},
+        "exploration_id": {"type": "string"},
+        "intent_id": {"type": "string"},
+        "identity": {"type": "string", "description": "Verified X-Artex-Identity name, for example chat/<conversation id>."},
+        "in_scope": {"type": "boolean"},
+        "destination_class": {"enum": ["target", "infra", "other"]},
+        "registered_domain": {"type": "string"},
+        "scope_rule": {"type": "string"},
+        "policy_action": {"enum": ["observe", "flag", "block"]},
+        "url_template": {"type": "string"},
+        "exchange_id": {"type": "integer", "description": "Row id in the ARTEX traffic store, for linking back."},
+        "signals": {"type": "array", "items": {"$ref": "#/$defs/rule_id"}, "uniqueItems": true},
+        "cause_event_id": {"type": "string"},
+        "tunnel": {
+          "type": "object",
+          "properties": {"reason": {"type": "string"}, "bytes_sent": {"type": "integer"}, "bytes_received": {"type": "integer"}},
+          "additionalProperties": false
+        },
+        "tool": {
+          "type": "object",
+          "properties": {"mutating": {"type": "boolean"}, "args_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+          "additionalProperties": false
+        },
+        "hook": {
+          "type": "object",
+          "properties": {
+            "event": {"enum": ["pre_tool_use", "post_tool_use"]},
+            "decision": {"enum": ["allow", "deny"]},
+            "command_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "additionalProperties": false
+        },
+        "heartbeat": {
+          "type": "object",
+          "required": ["interval_s", "uptime_s", "events_total", "dropped_total", "write_errors_total"],
+          "properties": {
+            "interval_s": {"type": "integer", "minimum": 1},
+            "uptime_s": {"type": "integer", "minimum": 0},
+            "events_total": {"type": "integer", "minimum": 0},
+            "dropped_total": {"type": "integer", "minimum": 0},
+            "write_errors_total": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        "llm": {
+          "type": "object",
+          "properties": {
+            "cache_read_tokens": {"type": "integer", "minimum": 0},
+            "cache_creation_tokens": {"type": "integer", "minimum": 0},
+            "time_to_first_token_ms": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "http"}}}}},
+      "then": {"required": ["url", "server", "http"], "properties": {"artex": {"required": ["in_scope", "destination_class", "policy_action"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "tunnel"}}}}},
+      "then": {"required": ["server"], "properties": {"artex": {"required": ["tunnel", "in_scope"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "tool_call"}}}}},
+      "then": {"required": ["gen_ai"], "properties": {"gen_ai": {"required": ["tool"]}, "artex": {"required": ["tool"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "hook"}}}}},
+      "then": {"properties": {"artex": {"required": ["hook"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "alert"}}}}},
+      "then": {
+        "required": ["rule"],
+        "properties": {
+          "event": {"required": ["severity", "reason"], "properties": {"kind": {"const": "alert"}}},
+          "artex": {"properties": {"stream": {"const": "egress"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "heartbeat"}}}}},
+      "then": {"properties": {"event": {"properties": {"kind": {"const": "metric"}}}, "artex": {"required": ["heartbeat"]}}}
+    },
+    {
+      "if": {"properties": {"event": {"properties": {"action": {"const": "llm_request"}}}}},
+      "then": {
+        "required": ["gen_ai", "server", "http"],
+        "properties": {"gen_ai": {"required": ["provider", "request"]}, "artex": {"properties": {"stream": {"const": "llm"}}}}
+      }
+    },
+    {
+      "if": {"properties": {"artex": {"properties": {"stream": {"const": "egress"}}}}},
+      "then": {"properties": {"event": {"properties": {"dataset": {"const": "artex.egress"}, "action": {"not": {"const": "llm_request"}}}}}}
+    },
+    {
+      "if": {"properties": {"artex": {"properties": {"stream": {"const": "llm"}}}}},
+      "then": {"properties": {"event": {"properties": {"dataset": {"const": "artex.llm"}, "action": {"enum": ["llm_request", "heartbeat"]}}}}}
+    }
+  ],
+  "$defs": {
+    "rule_id": {"enum": ["scope.out", "dest.exfil", "secret.leak", "audit.tamper", "domain.new", "body.large", "intent.none", "proxy.bypass", "cmd.net"]}
+  }
+}
