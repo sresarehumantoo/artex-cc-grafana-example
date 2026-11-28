@@ -1,0 +1,106 @@
+// Tails the two ARTEX audit streams and ships them to Loki.
+//
+// Environment:
+//   ARTEX_AUDIT_DIR    directory ARTEX writes egress.jsonl and llm.jsonl into
+//   LOKI_PUSH_URL      for example http://loki:3100/loki/api/v1/push
+//   ARTEX_HOST_LABEL   value of the host label (defaults to this machine's hostname)
+
+local.file_match "artex_audit" {
+	// Only the active files. Rotated files are renamed to *.jsonl.<UTC stamp>
+	// and must not match, or they would be read a second time.
+	path_targets = [{
+		"__path__"     = coalesce(sys.env("ARTEX_AUDIT_DIR"), "/var/lib/artex/audit") + "/*.jsonl",
+		"job"          = "artex",
+		"service_name" = "artex-cc",
+	}]
+	sync_period = "5s"
+}
+
+loki.source.file "artex_audit" {
+	targets       = local.file_match.artex_audit.targets
+	forward_to    = [loki.process.artex_audit.receiver]
+	tail_from_end = false
+}
+
+loki.process "artex_audit" {
+	forward_to = [loki.write.default.receiver]
+
+	// A future breaking schema change gets a new major; drop it here rather
+	// than mis-parse it. Dropped lines show up in loki_process_dropped_lines_total.
+	stage.match {
+		selector            = "{job=\"artex\"} !~ \"schema_version.: ?.1[.]\""
+		action              = "drop"
+		drop_counter_reason = "artex_unsupported_schema"
+	}
+
+	stage.json {
+		expressions = {
+			ts                   = "timestamp",
+			stream               = "artex.stream",
+			kind                 = "event.action",
+			event_id             = "event.id",
+			severity_text        = "severity_text",
+			rule_id              = "rule.id",
+			artex_schema_version = "artex.schema_version",
+			artex_engagement_id  = "artex.engagement_id",
+			artex_task_id        = "artex.task_id",
+			artex_intent_id      = "artex.intent_id",
+			artex_identity       = "artex.identity",
+			session_id           = "session.id",
+			agent_id             = "agent_id",
+			parent_agent_id      = "parent_agent_id",
+		}
+	}
+
+	stage.timestamp {
+		source = "ts"
+		format = "RFC3339Nano"
+	}
+
+	// The only labels: both are small closed sets.
+	stage.labels {
+		values = {
+			stream = "",
+			kind   = "",
+		}
+	}
+
+	// Names match what Loki derives from the same attributes on the OTLP path,
+	// so queries work the same whichever way the events arrive.
+	stage.structured_metadata {
+		values = {
+			event_id             = "",
+			severity_text        = "",
+			rule_id              = "",
+			artex_schema_version = "",
+			artex_engagement_id  = "",
+			artex_task_id        = "",
+			artex_intent_id      = "",
+			artex_identity       = "",
+			session_id           = "",
+			agent_id             = "",
+			parent_agent_id      = "",
+		}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+}
+
+loki.write "default" {
+	endpoint {
+		url = coalesce(sys.env("LOKI_PUSH_URL"), "http://localhost:3100/loki/api/v1/push")
+
+		// For a hosted or authenticated Loki, uncomment and set the variables.
+		// basic_auth {
+		//   username = sys.env("LOKI_USERNAME")
+		//   password = sys.env("LOKI_PASSWORD")
+		// }
+		// headers = { "X-Scope-OrgID" = sys.env("LOKI_TENANT_ID") }
+	}
+
+	external_labels = {
+		host = coalesce(sys.env("ARTEX_HOST_LABEL"), constants.hostname),
+	}
+}

@@ -1,0 +1,54 @@
+// Receives ARTEX audit events over OTLP and forwards them to Loki's native
+// OTLP endpoint. Use this instead of artex.alloy once ARTEX exports OTLP.
+//
+// ARTEX sends service.name, service.version, service.instance.id and
+// artex.engagement_id as resource attributes (Loki indexes the service.*
+// ones as labels by default) and everything else as log record attributes,
+// which Loki keeps as structured metadata with dots turned into underscores.
+// The transform below adds stream and kind so the shipped dashboards and
+// rules match records from either path.
+//
+// Environment:
+//   LOKI_OTLP_URL   for example http://loki:3100/otlp
+
+otelcol.receiver.otlp "artex" {
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		logs = [otelcol.processor.transform.artex.input]
+	}
+}
+
+otelcol.processor.transform "artex" {
+	error_mode = "ignore"
+
+	log_statements {
+		context    = "log"
+		statements = [
+			`set(attributes["stream"], attributes["artex.stream"]) where attributes["artex.stream"] != nil`,
+			`set(attributes["kind"], attributes["event.action"]) where attributes["event.action"] != nil`,
+		]
+	}
+
+	output {
+		logs = [otelcol.processor.batch.artex.input]
+	}
+}
+
+otelcol.processor.batch "artex" {
+	output {
+		logs = [otelcol.exporter.otlphttp.loki.input]
+	}
+}
+
+otelcol.exporter.otlphttp "loki" {
+	client {
+		endpoint = coalesce(sys.env("LOKI_OTLP_URL"), "http://localhost:3100/otlp")
+	}
+}
