@@ -107,7 +107,7 @@ def ts(title, ds, targets, unit="short", stack=False, bars=False, colors=None, d
     }
 
 
-def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None, blanks=None):
+def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None, blanks=None, widths=None):
     rename = {("Value #A" if k == "Value" else k): v for k, v in rename.items()}
     org = {"excludeByName": {"Time": True}, "renameByName": rename,
            "indexByName": {k: i for i, k in enumerate(rename)}}
@@ -118,6 +118,8 @@ def table(title, ds, expr, rename, desc="", unit_cols=None, colors=None, blanks=
                       "properties": [{"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic"}},
                                      {"id": "color", "value": {"mode": "continuous-BlPu"}},
                                      {"id": "custom.minWidth", "value": 150}, {"id": "min", "value": 0}]})
+    for col, px in (widths or {}).items():
+        overrides.append({"matcher": {"id": "byName", "options": col}, "properties": [{"id": "custom.width", "value": px}]})
     for col, text in (blanks or {}).items():
         overrides.append({"matcher": {"id": "byName", "options": col},
                           "properties": [{"id": "mappings", "value": [
@@ -266,7 +268,8 @@ def egress():
     b.add(table("Top destinations", LOKI,
                 f'topk(15, sum by (server, cls) (count_over_time({http} '
                 f'{js(server="server.address", cls="artex.destination_class")} [$__range])))',
-                {"server": "Host", "cls": "Class", "Value": "Requests"}, colors=("Class", CLASS_COLORS)), 8, 10)
+                {"server": "Host", "cls": "Class", "Value": "Requests"}, colors=("Class", CLASS_COLORS),
+                widths={"Class": 70}), 8, 10)
     b.add(table("Top URL templates on targets", LOKI,
                 f'topk(15, sum by (method, template) (count_over_time({http} '
                 f'{js(method="http.request.method", template="url.template", cls="artex.destination_class")} '

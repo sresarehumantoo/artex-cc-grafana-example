@@ -817,6 +817,18 @@
             },
             "properties": [
               {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Class"
+            },
+            "properties": [
+              {
                 "id": "mappings",
                 "value": [
                   {
