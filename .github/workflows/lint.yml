@@ -1,0 +1,44 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install jsonschema
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet jsonschema
+
+      - name: Generated files are current
+        run: make lint-generated PYTHON=.venv/bin/python
+
+      - name: Fixtures match the draft schema
+        run: make lint-schema PYTHON=.venv/bin/python
+
+      - name: Alloy fmt and validate
+        run: make lint-alloy
+
+      - name: Promtail dry run over the fixtures
+        run: make lint-promtail
+
+      - name: Prometheus rules and config
+        run: make lint-prometheus
+
+      - name: Loki config
+        run: make lint-loki
+
+      - name: Dashboards use datasource variables
+        run: make lint-dashboards PYTHON=.venv/bin/python
+
+      - name: Compose file
+        run: make lint-compose
