@@ -1,10 +1,10 @@
 {
-  "uid": "artex-llm",
+  "uid": "artex-anthropic",
   "title": "ARTEX model API",
-  "description": "Anthropic API traffic from the ARTEX llm audit stream (draft artex.audit/v1).",
+  "description": "Anthropic API traffic from the ARTEX anthropic stream (draft artex.audit/v1).",
   "tags": [
     "artex",
-    "llm"
+    "anthropic"
   ],
   "editable": true,
   "graphTooltip": 1,
@@ -117,7 +117,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -176,7 +176,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code >= 400 [$__range])) / sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code >= 400 [$__range])) / sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -243,7 +243,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"gen_ai.usage.output_tokens\" | unwrap t [$__range]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.output_tokens\"]` | unwrap t [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -290,7 +290,7 @@
     {
       "type": "stat",
       "title": "Input tokens",
-      "description": "",
+      "description": "Includes cached tokens.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -302,7 +302,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"gen_ai.usage.input_tokens\" | unwrap t [$__range]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.input_tokens\"]` | unwrap t [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -361,7 +361,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"artex.llm.cache_read_tokens\" | unwrap t [$__range]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.cache_read.input_tokens\"]` | unwrap t [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -420,7 +420,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json d=\"event.duration\" | unwrap d [$__range]) by (service_name)",
+          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json d=`[\"artex.duration_ns\"]` | unwrap d [$__range]) by (service_name)",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -492,7 +492,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (model) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json model=\"gen_ai.request.model\" [$__auto]))",
+          "expr": "sum by (model) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json model=`[\"gen_ai.request.model\"]` [$__auto]))",
           "legendFormat": "{{model}}",
           "queryType": "range"
         }
@@ -557,7 +557,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (err) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\", err=\"error.type\" | code >= 400 [$__auto]))",
+          "expr": "sum by (err) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]`, err=`[\"error.type\"]` | code >= 400 [$__auto]))",
           "legendFormat": "{{err}}",
           "queryType": "range"
         }
@@ -668,7 +668,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "quantile_over_time(0.5, {service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json model=\"gen_ai.request.model\", d=\"event.duration\" | unwrap d [$__auto]) by (model)",
+          "expr": "quantile_over_time(0.5, {service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json model=`[\"gen_ai.request.model\"]`, d=`[\"artex.duration_ns\"]` | unwrap d [$__auto]) by (model)",
           "legendFormat": "p50 {{model}}",
           "queryType": "range"
         },
@@ -678,7 +678,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json model=\"gen_ai.request.model\", d=\"event.duration\" | unwrap d [$__auto]) by (model)",
+          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json model=`[\"gen_ai.request.model\"]`, d=`[\"artex.duration_ns\"]` | unwrap d [$__auto]) by (model)",
           "legendFormat": "p95 {{model}}",
           "queryType": "range"
         }
@@ -743,7 +743,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json model=\"gen_ai.request.model\", t=\"artex.llm.time_to_first_token_ms\" | unwrap t [$__auto]) by (model)",
+          "expr": "quantile_over_time(0.95, {service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json model=`[\"gen_ai.request.model\"]`, t=`[\"artex.time_to_first_token_ns\"]` | unwrap t [$__auto]) by (model)",
           "legendFormat": "{{model}}",
           "queryType": "range"
         }
@@ -751,7 +751,7 @@
       "maxDataPoints": 240,
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
+          "unit": "ns",
           "color": {
             "mode": "palette-classic"
           },
@@ -809,7 +809,7 @@
     {
       "type": "timeseries",
       "title": "Tokens by type",
-      "description": "",
+      "description": "Input includes cached tokens, so cache read is a share of input rather than an addition.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -821,7 +821,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"gen_ai.usage.input_tokens\" | unwrap t [$__auto]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.input_tokens\"]` | unwrap t [$__auto]))",
           "legendFormat": "input",
           "queryType": "range"
         },
@@ -831,7 +831,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"gen_ai.usage.output_tokens\" | unwrap t [$__auto]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.output_tokens\"]` | unwrap t [$__auto]))",
           "legendFormat": "output",
           "queryType": "range"
         },
@@ -841,7 +841,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json t=\"artex.llm.cache_read_tokens\" | unwrap t [$__auto]))",
+          "expr": "sum(sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json t=`[\"gen_ai.usage.cache_read.input_tokens\"]` | unwrap t [$__auto]))",
           "legendFormat": "cache read",
           "queryType": "range"
         }
@@ -856,13 +856,13 @@
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
-            "fillOpacity": 35,
+            "fillOpacity": 12,
             "gradientMode": "opacity",
             "showPoints": "never",
             "spanNulls": true,
             "lineInterpolation": "smooth",
             "stacking": {
-              "mode": "normal",
+              "mode": "none",
               "group": "A"
             },
             "axisSoftMin": 0,
@@ -952,7 +952,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (agent_id, model) (sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json model=\"gen_ai.request.model\", t=\"gen_ai.usage.output_tokens\" | unwrap t [$__range]))",
+          "expr": "sum by (agent_id, model) (sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json model=`[\"gen_ai.request.model\"]`, t=`[\"gen_ai.usage.output_tokens\"]` | unwrap t [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -1041,7 +1041,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"llm_request\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | code < 400 | json reason=\"gen_ai.response.finish_reasons[0]\" [$__auto]))",
+          "expr": "sum by (reason) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"anthropic\" | kind=\"model_request\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | code < 400 | json reason=`[\"gen_ai.response.finish_reasons\"][0]` [$__auto]))",
           "legendFormat": "{{reason}}",
           "queryType": "range"
         }

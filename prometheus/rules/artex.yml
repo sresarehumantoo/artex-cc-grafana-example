@@ -15,13 +15,13 @@ groups:
           description: "Prometheus could not scrape {{ $labels.instance }} for 2 minutes. Check that artex-cc is running and the metrics listener is reachable."
           runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexdown"
       - alert: ArtexCriticalDetection
-        expr: "sum by (instance, rule_id) (increase(artex_egress_alerts_total{severity_text=\"CRITICAL\"}[5m])) > 0"
+        expr: "sum by (instance, security_rule_name) (increase(artex_alerts_total{artex_alert_severity=~\"high|critical\"}[5m])) > 0"
         labels:
           severity: critical
           system: artex
         annotations:
-          summary: "ARTEX raised a critical detection ({{ $labels.rule_id }})"
-          description: "{{ $value | humanize }} critical {{ $labels.rule_id }} alerts in the last 5 minutes on {{ $labels.instance }}. Open the ARTEX egress audit dashboard and check the alert feed."
+          summary: "ARTEX raised a high or critical detection ({{ $labels.security_rule_name }})"
+          description: "{{ $value | humanize }} high or critical {{ $labels.security_rule_name }} alerts in the last 5 minutes on {{ $labels.instance }}. Open the ARTEX egress audit or agent activity dashboard and check the alert feed."
           runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexcriticaldetection"
       - alert: ArtexAuditDropping
         expr: "sum by (instance, artex_stream) (increase(artex_audit_dropped_total[10m])) > 0"
@@ -42,7 +42,7 @@ groups:
           description: "{{ $labels.artex_stream }} had {{ $value | humanize }} write errors in 10 minutes. Check disk space and permissions on the audit directory."
           runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexauditwriteerrors"
       - alert: ArtexExportFailing
-        expr: "sum by (instance, artex_exporter) (rate(artex_export_records_total{event_outcome=\"failure\"}[10m])) / sum by (instance, artex_exporter) (rate(artex_export_records_total[10m])) > 0.05"
+        expr: "sum by (instance, artex_exporter) (rate(artex_export_records_total{error_type!=\"\"}[10m])) / sum by (instance, artex_exporter) (rate(artex_export_records_total[10m])) > 0.05"
         for: 10m
         labels:
           severity: warning

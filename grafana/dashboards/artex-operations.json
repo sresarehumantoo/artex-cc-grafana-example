@@ -1022,8 +1022,8 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum by (rule_id) (increase(artex_egress_alerts_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
-          "legendFormat": "{{rule_id}}",
+          "expr": "sum by (security_rule_name) (increase(artex_alerts_total{job=~\"$job\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "{{security_rule_name}}",
           "instant": false,
           "range": true
         }
@@ -1167,7 +1167,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\", event_outcome=\"failure\"}[15m])) / sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\"}[15m]))",
+          "expr": "sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\", error_type!=\"\"}[15m])) / sum(rate(artex_mcp_tool_calls_total{job=~\"$job\", instance=~\"$instance\"}[15m]))",
           "legendFormat": "failure ratio",
           "instant": false,
           "range": true
@@ -2055,8 +2055,8 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum by (artex_exporter, event_outcome) (rate(artex_export_records_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{artex_exporter}} {{event_outcome}}",
+          "expr": "sum by (artex_exporter, error_type) (rate(artex_export_records_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{artex_exporter}} {{error_type}}",
           "instant": false,
           "range": true
         }

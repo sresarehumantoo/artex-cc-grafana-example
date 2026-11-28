@@ -19,7 +19,7 @@ SEL = '{service_name="artex-cc", host=~"$host"}'
 TASK = '| artex_task_id=~"$task"'
 
 CLASS_COLORS = {"target": "green", "infra": "blue", "other": "red"}
-LEVEL_COLORS = {"CRITICAL": "red", "WARN": "orange", "INFO": "blue"}
+LEVEL_COLORS = {"critical": "dark-red", "high": "red", "warning": "orange", "notice": "yellow", "info": "blue"}
 
 
 class Board:
@@ -195,137 +195,225 @@ def dashboard(uid, title, desc, board, variables, tags, links=None, time_from="n
     }
 
 
+def js(**fields):
+    """A json stage for flat dotted keys: js(cls="artex.destination_class")."""
+    return "| json " + ", ".join(f'{k}=`["{v}"]`' for k, v in fields.items())
+
+
+def stream_sel(stream):
+    return f'{SEL} | stream="{stream}"'
+
+
+def alert_panels(b, alerts, title_prefix=""):
+    b.add(ts("Alerts by rule", LOKI, [target(
+        LOKI, f'sum by (security_rule_name) (count_over_time({alerts} [$__auto]))', "{{security_rule_name}}")],
+        stack=True, bars=True), 12, 8)
+    b.add(pie("Alerts by severity", LOKI,
+              f'sum by (artex_alert_severity) (count_over_time({alerts} [$__auto]))',
+              "{{artex_alert_severity}}", colors=LEVEL_COLORS), 5, 8)
+    b.add(table("Alerts by rule and agent", LOKI,
+                f'sum by (security_rule_name, agent_id) (count_over_time({alerts} '
+                f'| artex_alert_severity!="info" [$__range]))',
+                {"security_rule_name": "Rule", "agent_id": "Agent", "Value": "Alerts"}), 7, 8)
+    b.add(logs("Alert feed", f'{alerts} | artex_alert_severity!="info" {js(msg="body")} '
+                             f'| line_format "{{{{.artex_alert_severity}}}}  {{{{.security_rule_name}}}}  '
+                             f'{{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"'),
+          24, 9)
+
+
+def heartbeat_stat(b, stream):
+    b.add(stat("Audit heartbeats (10m)", LOKI, f'sum(count_over_time({stream_sel(stream)} | kind="heartbeat" [10m]))',
+               thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 10}],
+               desc=f"The {stream} stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped."), 4, 4)
+
+
+def raw_events(b, stream, title):
+    b.add(logs(title, f'{stream_sel(stream)} | kind!="heartbeat" {TASK} {js(msg="body")} '
+                      f'| line_format "{{{{.kind}}}}  {{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"',
+               desc="One line per record; expand a line for the structured metadata, or remove the line_format "
+                    "stage to see the full JSON."), 24, 10)
+
+
 def egress():
     b = Board()
-    http = f'{SEL} | kind="http" {TASK}'
-    alerts = f'{SEL} | kind="alert" {TASK}'
+    tgt = stream_sel("target")
+    http = f'{tgt} | kind="http" {TASK}'
+    alerts = f'{tgt} | kind="alert" {TASK}'
     red = [{"color": "green", "value": None}, {"color": "red", "value": 1}]
     amber = [{"color": "green", "value": None}, {"color": "orange", "value": 1}]
 
     b.add(stat("Requests", LOKI, f"sum(count_over_time({http} [$__range]))", color="blue",
                desc="HTTP requests recorded by the ARTEX proxy in the selected range."), 4, 4)
     b.add(stat("Out of scope", LOKI,
-               f'sum(count_over_time({http} | json in_scope="artex.in_scope", cls="artex.destination_class" '
+               f'sum(count_over_time({http} {js(in_scope="artex.in_scope", cls="artex.destination_class")} '
                f'| in_scope="false" | cls="other" [$__range]))', thresholds=red,
                desc="Requests to hosts that are neither in scope nor on the infrastructure allow-list."), 4, 4)
-    b.add(stat("Critical alerts", LOKI,
-               f'sum(count_over_time({alerts} | severity_text="CRITICAL" [$__range]))', thresholds=red), 4, 4)
+    b.add(stat("High and critical alerts", LOKI,
+               f'sum(count_over_time({alerts} | artex_alert_severity=~"high|critical" [$__range]))', thresholds=red), 4, 4)
     b.add(stat("Warnings", LOKI,
-               f'sum(count_over_time({alerts} | severity_text="WARN" [$__range]))', thresholds=amber), 4, 4)
-    b.add(stat("Unrecorded tunnels", LOKI, f'sum(count_over_time({SEL} | kind="tunnel" {TASK} [$__range]))',
+               f'sum(count_over_time({alerts} | artex_alert_severity="warning" [$__range]))', thresholds=amber), 4, 4)
+    b.add(stat("Unrecorded tunnels", LOKI, f'sum(count_over_time({tgt} | kind="tunnel" {TASK} [$__range]))',
                thresholds=amber, desc="CONNECTs ARTEX passed through without recording, usually a failed MITM handshake."), 4, 4)
-    b.add(stat("Audit heartbeats (10m)", LOKI, f'sum(count_over_time({SEL} | kind="heartbeat" [10m]))',
-               thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 10}],
-               desc="Both streams emit one heartbeat a minute. Red means ARTEX or the shipper stopped."), 4, 4)
+    heartbeat_stat(b, "target")
 
     b.row("Egress")
     b.add(ts("Requests by destination class", LOKI, [target(
-        LOKI, f'sum by (cls) (count_over_time({http} | json cls="artex.destination_class" [$__auto]))', "{{cls}}")],
+        LOKI, f'sum by (cls) (count_over_time({http} {js(cls="artex.destination_class")} [$__auto]))', "{{cls}}")],
         stack=True, bars=True, colors=CLASS_COLORS,
         desc="target: in scope. infra: allow-listed tooling hosts. other: everything else."), 12, 8)
     b.add(ts("Response status", LOKI, [target(
-        LOKI, f'sum by (status) (count_over_time({http} | json code="http.response.status_code" '
+        LOKI, f'sum by (status) (count_over_time({http} {js(code="http.response.status_code")} '
               f'| label_format status="{{{{ substr 0 1 .code }}}}xx" [$__auto]))', "{{status}}")],
         stack=True, bars=True, colors={"2xx": "green", "3xx": "blue", "4xx": "orange", "5xx": "red"}), 12, 8)
     b.add(table("Top destinations", LOKI,
-                f'topk(15, sum by (server, cls) (count_over_time({http} | json server="server.address", '
-                f'cls="artex.destination_class" [$__range])))',
+                f'topk(15, sum by (server, cls) (count_over_time({http} '
+                f'{js(server="server.address", cls="artex.destination_class")} [$__range])))',
                 {"server": "Host", "cls": "Class", "Value": "Requests"}, colors=("Class", CLASS_COLORS)), 8, 10)
     b.add(table("Top URL templates on targets", LOKI,
-                f'topk(15, sum by (method, template) (count_over_time({http} | json method="http.request.method", '
-                f'template="artex.url_template", cls="artex.destination_class" | cls="target" [$__range])))',
+                f'topk(15, sum by (method, template) (count_over_time({http} '
+                f'{js(method="http.request.method", template="url.template", cls="artex.destination_class")} '
+                f'| cls="target" [$__range])))',
                 {"method": "Method", "template": "Template", "Value": "Requests"}), 8, 10)
     b.add(ts("Outbound bytes by class", LOKI, [target(
-        LOKI, f'sum by (cls) (sum_over_time({http} | json cls="artex.destination_class", sz="http.request.body.size" '
+        LOKI, f'sum by (cls) (sum_over_time({http} {js(cls="artex.destination_class", sz="http.request.body.size")} '
               f'| unwrap sz [$__auto]))', "{{cls}}")], unit="decbytes", colors=CLASS_COLORS,
         desc="Request body bytes. Large bodies to non-target hosts are the exfiltration signal."), 8, 10)
 
     b.row("Detections")
-    b.add(ts("Alerts by rule", LOKI, [target(
-        LOKI, f'sum by (rule_id) (count_over_time({alerts} [$__auto]))', "{{rule_id}}")], stack=True, bars=True), 12, 8)
-    b.add(pie("Alerts by severity", LOKI, f'sum by (severity_text) (count_over_time({alerts} [$__auto]))',
-              "{{severity_text}}", colors=LEVEL_COLORS), 5, 8)
-    b.add(table("Alerts by rule and agent", LOKI,
-                f'sum by (rule_id, agent_id) (count_over_time({alerts} | rule_id!="domain.new" [$__range]))',
-                {"rule_id": "Rule", "agent_id": "Agent", "Value": "Alerts"}), 7, 8)
-    b.add(logs("Alert feed", f'{alerts} | severity_text=~"CRITICAL|WARN" | json msg="message" '
-                             f'| line_format "{{{{.rule_id}}}}  {{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"'),
-          24, 9)
+    alert_panels(b, alerts)
 
     b.row("Attribution")
     b.add(ts("Requests by agent", LOKI, [target(
         LOKI, f'sum by (agent) (count_over_time({http} | label_format agent="{{{{ if .agent_id }}}}{{{{ .agent_id }}}}'
-              f'{{{{ else }}}}main thread{{{{ end }}}}" [$__auto]))', "{{agent}}")], stack=True), 11, 9)
+              f'{{{{ else }}}}main thread{{{{ end }}}}" [$__auto]))', "{{agent}}")], stack=True,
+        desc="Proxy attribution comes from a per-conversation proxy credential and is claimed, not verified."), 11, 9)
     b.add(table("Egress by identity and intent", LOKI,
                 f'sum by (artex_identity, artex_intent_id) (count_over_time({http} [$__range]))',
                 {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Requests"}), 7, 9)
-    b.add(bargauge("MCP tool calls", LOKI,
-                   f'sum by (tool) (count_over_time({SEL} | kind="tool_call" {TASK} '
-                   f'| json tool="gen_ai.tool.name" [$__auto]))', "{{tool}}"), 6, 9)
+    b.add(bargauge("Unrecorded tunnels by host", LOKI,
+                   f'sum by (server) (count_over_time({tgt} | kind="tunnel" {TASK} '
+                   f'{js(server="server.address")} [$__auto]))', "{{server}}"), 6, 9)
 
     b.row("Raw events")
-    b.add(logs("Egress events", f'{SEL} | stream="egress" | kind!="heartbeat" {TASK} | json msg="message" '
-                                f'| line_format "{{{{.kind}}}}  {{{{ or .agent_id \\"main thread\\" }}}}  {{{{.msg}}}}"',
-               desc="One line per event; expand a line for the structured metadata, or remove the line_format "
-                    "stage to see the full JSON."), 24, 10)
+    raw_events(b, "target", "Target stream records")
     return dashboard("artex-egress", "ARTEX egress audit",
-                     "Target egress, scope and detections from the ARTEX audit stream (draft artex.audit/v1).",
+                     "Target egress, scope and detections from the ARTEX target stream (draft artex.audit/v1).",
                      b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "security", "egress"])
 
 
-def llm():
+def agent():
     b = Board()
-    q = f'{SEL} | kind="llm_request" {TASK}'
-    ok = f'{q} | json code="http.response.status_code" | code < 400'
+    agt = stream_sel("agent")
+    calls = f'{agt} | kind="tool_call" {TASK}'
+    hooks = f'{agt} | kind="hook" {TASK}'
+    alerts = f'{agt} | kind="alert" {TASK}'
+    red = [{"color": "green", "value": None}, {"color": "red", "value": 1}]
+    amber = [{"color": "green", "value": None}, {"color": "orange", "value": 1}]
+
+    b.add(stat("Tool calls", LOKI, f"sum(count_over_time({calls} [$__range]))"), 4, 4)
+    b.add(stat("Failed tool calls", LOKI,
+               f'sum(count_over_time({calls} {js(err="error.type")} | err!="" [$__range]))', thresholds=amber), 4, 4)
+    b.add(stat("Mutating calls", LOKI,
+               f'sum(count_over_time({calls} {js(mut="artex.tool.mutating")} | mut="true" [$__range]))'), 4, 4)
+    b.add(stat("Hook denials", LOKI,
+               f'sum(count_over_time({hooks} {js(decision="artex.hook.decision")} | decision="deny" [$__range]))',
+               thresholds=amber, desc="Commands a PreToolUse hook refused."), 4, 4)
+    b.add(stat("High and critical alerts", LOKI,
+               f'sum(count_over_time({alerts} | artex_alert_severity=~"high|critical" [$__range]))', thresholds=red), 4, 4)
+    heartbeat_stat(b, "agent")
+
+    b.row("MCP tool calls")
+    b.add(ts("Calls by tool", LOKI, [target(
+        LOKI, f'topk(8, sum by (tool) (count_over_time({calls} {js(tool="gen_ai.tool.name")} [$__auto])))', "{{tool}}")],
+        stack=True, bars=True), 12, 8)
+    b.add(table("Calls by agent and tool", LOKI,
+                f'sum by (agent_id, tool) (count_over_time({calls} {js(tool="gen_ai.tool.name")} [$__range]))',
+                {"agent_id": "Agent", "tool": "Tool", "Value": "Calls"}), 6, 8)
+    b.add(bargauge("Failures by tool", LOKI,
+                   f'sum by (tool) (count_over_time({calls} {js(tool="gen_ai.tool.name", err="error.type")} '
+                   f'| err!="" [$__auto]))', "{{tool}}"), 6, 8)
+    b.add(ts("Tool call duration, p95", LOKI, [target(
+        LOKI, f'quantile_over_time(0.95, {calls} {js(tool="gen_ai.tool.name", d="artex.duration_ns")} '
+              f'| unwrap d [$__auto]) by (tool)', "{{tool}}")], unit="ns"), 12, 8)
+    b.add(table("Calls by identity and intent", LOKI,
+                f'sum by (artex_identity, artex_intent_id) (count_over_time({calls} [$__range]))',
+                {"artex_identity": "Identity", "artex_intent_id": "Intent", "Value": "Calls"}), 12, 8)
+
+    b.row("Hooks")
+    b.add(ts("Hook decisions", LOKI, [target(
+        LOKI, f'sum by (decision) (count_over_time({hooks} {js(decision="artex.hook.decision")} [$__auto]))',
+        "{{decision}}")], stack=True, bars=True, colors={"allow": "green", "deny": "red"}), 12, 8)
+    b.add(table("Hook events by tool and destination", LOKI,
+                f'sum by (tool, server) (count_over_time({hooks} {js(tool="gen_ai.tool.name", server="server.address")} '
+                f'[$__range]))', {"tool": "Tool", "server": "Destination", "Value": "Events"}), 12, 8)
+
+    b.row("Detections")
+    alert_panels(b, alerts)
+
+    b.row("Raw events")
+    raw_events(b, "agent", "Agent stream records")
+    return dashboard("artex-agent", "ARTEX agent activity",
+                     "MCP tool calls, Claude Code hook events and their detections from the ARTEX agent stream "
+                     "(draft artex.audit/v1).",
+                     b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "security", "agent"])
+
+
+def anthropic():
+    b = Board()
+    q = f'{stream_sel("anthropic")} | kind="model_request" {TASK}'
+    ok = f'{q} {js(code="http.response.status_code")} | code < 400'
     b.add(stat("Model requests", LOKI, f"sum(count_over_time({q} [$__range]))"), 4, 4)
     b.add(stat("Error rate", LOKI,
-               f'sum(count_over_time({q} | json code="http.response.status_code" | code >= 400 [$__range])) '
+               f'sum(count_over_time({q} {js(code="http.response.status_code")} | code >= 400 [$__range])) '
                f'/ sum(count_over_time({q} [$__range]))', unit="percentunit",
                thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 0.02},
                            {"color": "red", "value": 0.1}]), 4, 4)
     b.add(stat("Output tokens", LOKI,
-               f'sum(sum_over_time({ok} | json t="gen_ai.usage.output_tokens" | unwrap t [$__range]))'), 4, 4)
+               f'sum(sum_over_time({ok} {js(t="gen_ai.usage.output_tokens")} | unwrap t [$__range]))'), 4, 4)
     b.add(stat("Input tokens", LOKI,
-               f'sum(sum_over_time({ok} | json t="gen_ai.usage.input_tokens" | unwrap t [$__range]))'), 4, 4)
+               f'sum(sum_over_time({ok} {js(t="gen_ai.usage.input_tokens")} | unwrap t [$__range]))',
+               desc="Includes cached tokens."), 4, 4)
     b.add(stat("Cache read tokens", LOKI,
-               f'sum(sum_over_time({ok} | json t="artex.llm.cache_read_tokens" | unwrap t [$__range]))'), 4, 4)
+               f'sum(sum_over_time({ok} {js(t="gen_ai.usage.cache_read.input_tokens")} | unwrap t [$__range]))'), 4, 4)
     b.add(stat("p95 latency", LOKI,
-               f'quantile_over_time(0.95, {ok} | json d="event.duration" | unwrap d [$__range]) by (service_name)',
+               f'quantile_over_time(0.95, {ok} {js(d="artex.duration_ns")} | unwrap d [$__range]) by (service_name)',
                unit="ns"), 4, 4)
 
     b.row("Requests")
     b.add(ts("Requests by model", LOKI, [target(
-        LOKI, f'sum by (model) (count_over_time({q} | json model="gen_ai.request.model" [$__auto]))', "{{model}}")],
+        LOKI, f'sum by (model) (count_over_time({q} {js(model="gen_ai.request.model")} [$__auto]))', "{{model}}")],
         stack=True, bars=True), 12, 8)
     b.add(ts("Errors by type", LOKI, [target(
-        LOKI, f'sum by (err) (count_over_time({q} | json code="http.response.status_code", err="error.type" '
+        LOKI, f'sum by (err) (count_over_time({q} {js(code="http.response.status_code", err="error.type")} '
               f'| code >= 400 [$__auto]))', "{{err}}")], bars=True,
         colors={"rate_limit_error": "orange", "overloaded_error": "purple", "api_error": "red"}), 12, 8)
     b.add(ts("Latency by model", LOKI, [
-        target(LOKI, f'quantile_over_time(0.5, {ok} | json model="gen_ai.request.model", d="event.duration" '
+        target(LOKI, f'quantile_over_time(0.5, {ok} {js(model="gen_ai.request.model", d="artex.duration_ns")} '
                      f'| unwrap d [$__auto]) by (model)', "p50 {{model}}"),
-        target(LOKI, f'quantile_over_time(0.95, {ok} | json model="gen_ai.request.model", d="event.duration" '
+        target(LOKI, f'quantile_over_time(0.95, {ok} {js(model="gen_ai.request.model", d="artex.duration_ns")} '
                      f'| unwrap d [$__auto]) by (model)', "p95 {{model}}", ref="B")], unit="ns"), 12, 8)
     b.add(ts("Time to first token, p95", LOKI, [target(
-        LOKI, f'quantile_over_time(0.95, {ok} | json model="gen_ai.request.model", t="artex.llm.time_to_first_token_ms" '
-              f'| unwrap t [$__auto]) by (model)', "{{model}}")], unit="ms"), 12, 8)
+        LOKI, f'quantile_over_time(0.95, {ok} {js(model="gen_ai.request.model", t="artex.time_to_first_token_ns")} '
+              f'| unwrap t [$__auto]) by (model)', "{{model}}")], unit="ns"), 12, 8)
 
     b.row("Tokens")
     b.add(ts("Tokens by type", LOKI, [
-        target(LOKI, f'sum(sum_over_time({ok} | json t="gen_ai.usage.input_tokens" | unwrap t [$__auto]))', "input"),
-        target(LOKI, f'sum(sum_over_time({ok} | json t="gen_ai.usage.output_tokens" | unwrap t [$__auto]))', "output", ref="B"),
-        target(LOKI, f'sum(sum_over_time({ok} | json t="artex.llm.cache_read_tokens" | unwrap t [$__auto]))', "cache read", ref="C")],
-        stack=True, colors={"input": "blue", "output": "green", "cache read": "purple"}), 12, 8)
+        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.input_tokens")} | unwrap t [$__auto]))', "input"),
+        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.output_tokens")} | unwrap t [$__auto]))', "output", ref="B"),
+        target(LOKI, f'sum(sum_over_time({ok} {js(t="gen_ai.usage.cache_read.input_tokens")} | unwrap t [$__auto]))',
+               "cache read", ref="C")],
+        colors={"input": "blue", "output": "green", "cache read": "purple"},
+        desc="Input includes cached tokens, so cache read is a share of input rather than an addition."), 12, 8)
     b.add(table("Tokens by agent", LOKI,
-                f'sum by (agent_id, model) (sum_over_time({ok} | json model="gen_ai.request.model", '
-                f't="gen_ai.usage.output_tokens" | unwrap t [$__range]))',
+                f'sum by (agent_id, model) (sum_over_time({ok} '
+                f'{js(model="gen_ai.request.model", t="gen_ai.usage.output_tokens")} | unwrap t [$__range]))',
                 {"agent_id": "Agent", "model": "Model", "Value": "Output tokens"}), 7, 8)
     b.add(pie("Finish reasons", LOKI,
-              f'sum by (reason) (count_over_time({ok} | json reason="gen_ai.response.finish_reasons[0]" [$__auto]))',
+              f'sum by (reason) (count_over_time({ok} | json reason=`["gen_ai.response.finish_reasons"][0]` [$__auto]))',
               "{{reason}}"), 5, 8)
-    return dashboard("artex-llm", "ARTEX model API",
-                     "Anthropic API traffic from the ARTEX llm audit stream (draft artex.audit/v1).",
-                     b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "llm"])
+    return dashboard("artex-anthropic", "ARTEX model API",
+                     "Anthropic API traffic from the ARTEX anthropic stream (draft artex.audit/v1).",
+                     b, [ds_var("datasource", "loki", "Loki"), host_var(), task_var()], ["artex", "anthropic"])
 
 
 def operations():
@@ -366,13 +454,13 @@ def operations():
     b.add(ts("Active connections", PROM, [target(PROM, g("proxy_connections"), "connections")]), 8, 7)
     b.add(ts("Unrecorded tunnels", PROM, [target(PROM, r("proxy_tunnels", "artex_tunnel_reason", window="5m"),
                                                  "{{artex_tunnel_reason}}")], unit="reqps", bars=True), 8, 7)
-    b.add(ts("Alerts by rule", PROM, [target(PROM, f"sum by (rule_id) (increase({prom('egress_alerts')}{j}[5m]))",
-                                             "{{rule_id}}")], bars=True, stack=True), 8, 7)
+    b.add(ts("Alerts by rule", PROM, [target(PROM, f"sum by (security_rule_name) (increase({prom('alerts')}{j}[5m]))",
+                                             "{{security_rule_name}}")], bars=True, stack=True), 8, 7)
 
     b.row("MCP tools")
     b.add(ts("Calls by tool", PROM, [target(PROM, f"topk(8, {r('mcp_calls', 'gen_ai_tool_name')})", "{{gen_ai_tool_name}}")],
              unit="reqps", stack=True), 8, 8)
-    b.add(ts("Error ratio", PROM, [target(PROM, r("mcp_calls", extra='event_outcome="failure"', window="15m") + " / " + r("mcp_calls", window="15m"),
+    b.add(ts("Error ratio", PROM, [target(PROM, r("mcp_calls", extra='error_type!=""', window="15m") + " / " + r("mcp_calls", window="15m"),
                                           "failure ratio")], unit="percentunit"), 8, 8)
     b.add(ts("Duration by tool, p95", PROM, [target(PROM, f"topk(6, {q95('mcp_duration', 'gen_ai_tool_name')})",
                                                     "{{gen_ai_tool_name}}")], unit="s"), 8, 8)
@@ -408,8 +496,8 @@ def operations():
     b.row("Audit pipeline and exports")
     b.add(ts("Audit events/s by stream", PROM, [target(PROM, r("audit_events", "artex_stream"), "{{artex_stream}}")],
              unit="reqps"), 8, 8)
-    b.add(ts("Exported records/s", PROM, [target(PROM, r("export_records", "artex_exporter, event_outcome"),
-                                                 "{{artex_exporter}} {{event_outcome}}")], unit="reqps"), 8, 8)
+    b.add(ts("Exported records/s", PROM, [target(PROM, r("export_records", "artex_exporter, error_type"),
+                                                 "{{artex_exporter}} {{error_type}}")], unit="reqps"), 8, 8)
     b.add(ts("Export queue and write problems", PROM, [
         target(PROM, g("export_queue", "artex_exporter"), "queue {{artex_exporter}}"),
         target(PROM, f"sum(increase({prom('audit_dropped')}{j}[5m]))", "dropped (5m)", ref="B"),
@@ -437,15 +525,16 @@ def operations():
 
 
 def prom_rules():
-    a, d, w, x = prom("egress_alerts"), prom("audit_dropped"), prom("audit_write_errors"), prom("export_records")
+    a, d, w, x = prom("alerts"), prom("audit_dropped"), prom("audit_write_errors"), prom("export_records")
     q, le, ex = prom("export_queue"), prom("intent_lease_expired"), prom("runner_exits")
     rules = [
         ("ArtexDown", 'up{job="artex"} == 0', "2m", "critical",
          "ARTEX metrics endpoint is down",
          "Prometheus could not scrape {{ $labels.instance }} for 2 minutes. Check that artex-cc is running and the metrics listener is reachable."),
-        ("ArtexCriticalDetection", f'sum by (instance, rule_id) (increase({a}{{severity_text="CRITICAL"}}[5m])) > 0', None,
-         "critical", "ARTEX raised a critical detection ({{ $labels.rule_id }})",
-         "{{ $value | humanize }} critical {{ $labels.rule_id }} alerts in the last 5 minutes on {{ $labels.instance }}. Open the ARTEX egress audit dashboard and check the alert feed."),
+        ("ArtexCriticalDetection",
+         f'sum by (instance, security_rule_name) (increase({a}{{artex_alert_severity=~"high|critical"}}[5m])) > 0', None,
+         "critical", "ARTEX raised a high or critical detection ({{ $labels.security_rule_name }})",
+         "{{ $value | humanize }} high or critical {{ $labels.security_rule_name }} alerts in the last 5 minutes on {{ $labels.instance }}. Open the ARTEX egress audit or agent activity dashboard and check the alert feed."),
         ("ArtexAuditDropping", f"sum by (instance, artex_stream) (increase({d}[10m])) > 0", None, "warning",
          "ARTEX is dropping audit events",
          "{{ $labels.artex_stream }} dropped {{ $value | humanize }} events in 10 minutes. The audit trail has gaps."),
@@ -453,7 +542,7 @@ def prom_rules():
          "ARTEX cannot write its audit file",
          "{{ $labels.artex_stream }} had {{ $value | humanize }} write errors in 10 minutes. Check disk space and permissions on the audit directory."),
         ("ArtexExportFailing",
-         f'sum by (instance, artex_exporter) (rate({x}{{event_outcome="failure"}}[10m])) '
+         f'sum by (instance, artex_exporter) (rate({x}{{error_type!=""}}[10m])) '
          f'/ sum by (instance, artex_exporter) (rate({x}[10m])) > 0.05', "10m", "warning",
          "ARTEX export to {{ $labels.artex_exporter }} is failing",
          "More than 5% of records to {{ $labels.artex_exporter }} failed over 10 minutes."),
@@ -483,7 +572,8 @@ def prom_rules():
 def main():
     outdir = os.path.join(ROOT, "grafana", "dashboards")
     os.makedirs(outdir, exist_ok=True)
-    for name, d in (("artex-egress", egress()), ("artex-llm", llm()), ("artex-operations", operations())):
+    for name, d in (("artex-egress", egress()), ("artex-agent", agent()), ("artex-anthropic", anthropic()),
+                    ("artex-operations", operations())):
         with open(os.path.join(outdir, f"{name}.json"), "w") as f:
             json.dump(d, f, indent=2)
             f.write("\n")

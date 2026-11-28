@@ -1,7 +1,7 @@
 {
   "uid": "artex-egress",
   "title": "ARTEX egress audit",
-  "description": "Target egress, scope and detections from the ARTEX audit stream (draft artex.audit/v1).",
+  "description": "Target egress, scope and detections from the ARTEX target stream (draft artex.audit/v1).",
   "tags": [
     "artex",
     "security",
@@ -118,7 +118,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -177,7 +177,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json in_scope=\"artex.in_scope\", cls=\"artex.destination_class\" | in_scope=\"false\" | cls=\"other\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json in_scope=`[\"artex.in_scope\"]`, cls=`[\"artex.destination_class\"]` | in_scope=\"false\" | cls=\"other\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -227,7 +227,7 @@
     },
     {
       "type": "stat",
-      "title": "Critical alerts",
+      "title": "High and critical alerts",
       "description": "",
       "datasource": {
         "type": "loki",
@@ -240,7 +240,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" | severity_text=\"CRITICAL\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" | artex_alert_severity=~\"high|critical\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -303,7 +303,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" | severity_text=\"WARN\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" | artex_alert_severity=\"warning\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -366,7 +366,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"tunnel\" | artex_task_id=~\"$task\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"tunnel\" | artex_task_id=~\"$task\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -417,7 +417,7 @@
     {
       "type": "stat",
       "title": "Audit heartbeats (10m)",
-      "description": "Both streams emit one heartbeat a minute. Red means ARTEX or the shipper stopped.",
+      "description": "The target stream writes one heartbeat a minute. Red means ARTEX or the shipper stopped.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -429,7 +429,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"heartbeat\" [10m]))",
+          "expr": "sum(count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"heartbeat\" [10m]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -505,7 +505,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (cls) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json cls=\"artex.destination_class\" [$__auto]))",
+          "expr": "sum by (cls) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json cls=`[\"artex.destination_class\"]` [$__auto]))",
           "legendFormat": "{{cls}}",
           "queryType": "range"
         }
@@ -616,7 +616,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (status) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json code=\"http.response.status_code\" | label_format status=\"{{ substr 0 1 .code }}xx\" [$__auto]))",
+          "expr": "sum by (status) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json code=`[\"http.response.status_code\"]` | label_format status=\"{{ substr 0 1 .code }}xx\" [$__auto]))",
           "legendFormat": "{{status}}",
           "queryType": "range"
         }
@@ -742,7 +742,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "topk(15, sum by (server, cls) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json server=\"server.address\", cls=\"artex.destination_class\" [$__range])))",
+          "expr": "topk(15, sum by (server, cls) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json server=`[\"server.address\"]`, cls=`[\"artex.destination_class\"]` [$__range])))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -867,7 +867,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "topk(15, sum by (method, template) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json method=\"http.request.method\", template=\"artex.url_template\", cls=\"artex.destination_class\" | cls=\"target\" [$__range])))",
+          "expr": "topk(15, sum by (method, template) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json method=`[\"http.request.method\"]`, template=`[\"url.template\"]`, cls=`[\"artex.destination_class\"]` | cls=\"target\" [$__range])))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -956,7 +956,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (cls) (sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | json cls=\"artex.destination_class\", sz=\"http.request.body.size\" | unwrap sz [$__auto]))",
+          "expr": "sum by (cls) (sum_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | json cls=`[\"artex.destination_class\"]`, sz=`[\"http.request.body.size\"]` | unwrap sz [$__auto]))",
           "legendFormat": "{{cls}}",
           "queryType": "range"
         }
@@ -1080,8 +1080,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (rule_id) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" [$__auto]))",
-          "legendFormat": "{{rule_id}}",
+          "expr": "sum by (security_rule_name) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" [$__auto]))",
+          "legendFormat": "{{security_rule_name}}",
           "queryType": "range"
         }
       ],
@@ -1145,8 +1145,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (severity_text) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" [$__auto]))",
-          "legendFormat": "{{severity_text}}",
+          "expr": "sum by (artex_alert_severity) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" [$__auto]))",
+          "legendFormat": "{{artex_alert_severity}}",
           "queryType": "range"
         }
       ],
@@ -1161,7 +1161,22 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "CRITICAL"
+              "options": "critical"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "dark-red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "high"
             },
             "properties": [
               {
@@ -1176,7 +1191,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "WARN"
+              "options": "warning"
             },
             "properties": [
               {
@@ -1191,7 +1206,22 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "INFO"
+              "options": "notice"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "info"
             },
             "properties": [
               {
@@ -1250,7 +1280,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (rule_id, agent_id) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" | rule_id!=\"domain.new\" [$__range]))",
+          "expr": "sum by (security_rule_name, agent_id) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" | artex_alert_severity!=\"info\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -1263,12 +1293,12 @@
               "Time": true
             },
             "renameByName": {
-              "rule_id": "Rule",
+              "security_rule_name": "Rule",
               "agent_id": "Agent",
               "Value #A": "Alerts"
             },
             "indexByName": {
-              "rule_id": 0,
+              "security_rule_name": 0,
               "agent_id": 1,
               "Value #A": 2
             }
@@ -1339,7 +1369,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "{service_name=\"artex-cc\", host=~\"$host\"} | kind=\"alert\" | artex_task_id=~\"$task\" | severity_text=~\"CRITICAL|WARN\" | json msg=\"message\" | line_format \"{{.rule_id}}  {{ or .agent_id \\\"main thread\\\" }}  {{.msg}}\"",
+          "expr": "{service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"alert\" | artex_task_id=~\"$task\" | artex_alert_severity!=\"info\" | json msg=`[\"body\"]` | line_format \"{{.artex_alert_severity}}  {{.security_rule_name}}  {{ or .agent_id \\\"main thread\\\" }}  {{.msg}}\"",
           "legendFormat": "",
           "queryType": "range"
         }
@@ -1376,7 +1406,7 @@
     {
       "type": "timeseries",
       "title": "Requests by agent",
-      "description": "",
+      "description": "Proxy attribution comes from a per-conversation proxy credential and is claimed, not verified.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -1388,7 +1418,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (agent) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" | label_format agent=\"{{ if .agent_id }}{{ .agent_id }}{{ else }}main thread{{ end }}\" [$__auto]))",
+          "expr": "sum by (agent) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" | label_format agent=\"{{ if .agent_id }}{{ .agent_id }}{{ else }}main thread{{ end }}\" [$__auto]))",
           "legendFormat": "{{agent}}",
           "queryType": "range"
         }
@@ -1453,7 +1483,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (artex_identity, artex_intent_id) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"http\" | artex_task_id=~\"$task\" [$__range]))",
+          "expr": "sum by (artex_identity, artex_intent_id) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"http\" | artex_task_id=~\"$task\" [$__range]))",
           "legendFormat": "",
           "queryType": "instant"
         }
@@ -1529,7 +1559,7 @@
     },
     {
       "type": "bargauge",
-      "title": "MCP tool calls",
+      "title": "Unrecorded tunnels by host",
       "description": "",
       "datasource": {
         "type": "loki",
@@ -1542,8 +1572,8 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "sum by (tool) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | kind=\"tool_call\" | artex_task_id=~\"$task\" | json tool=\"gen_ai.tool.name\" [$__auto]))",
-          "legendFormat": "{{tool}}",
+          "expr": "sum by (server) (count_over_time({service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind=\"tunnel\" | artex_task_id=~\"$task\" | json server=`[\"server.address\"]` [$__auto]))",
+          "legendFormat": "{{server}}",
           "queryType": "range"
         }
       ],
@@ -1596,8 +1626,8 @@
     },
     {
       "type": "logs",
-      "title": "Egress events",
-      "description": "One line per event; expand a line for the structured metadata, or remove the line_format stage to see the full JSON.",
+      "title": "Target stream records",
+      "description": "One line per record; expand a line for the structured metadata, or remove the line_format stage to see the full JSON.",
       "datasource": {
         "type": "loki",
         "uid": "${datasource}"
@@ -1609,7 +1639,7 @@
             "type": "loki",
             "uid": "${datasource}"
           },
-          "expr": "{service_name=\"artex-cc\", host=~\"$host\"} | stream=\"egress\" | kind!=\"heartbeat\" | artex_task_id=~\"$task\" | json msg=\"message\" | line_format \"{{.kind}}  {{ or .agent_id \\\"main thread\\\" }}  {{.msg}}\"",
+          "expr": "{service_name=\"artex-cc\", host=~\"$host\"} | stream=\"target\" | kind!=\"heartbeat\" | artex_task_id=~\"$task\" | json msg=`[\"body\"]` | line_format \"{{.kind}}  {{ or .agent_id \\\"main thread\\\" }}  {{.msg}}\"",
           "legendFormat": "",
           "queryType": "range"
         }
