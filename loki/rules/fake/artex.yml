@@ -1,0 +1,123 @@
+# Loki ruler rules for the ARTEX audit stream (draft artex.audit/v1).
+#
+# Detections are computed inside ARTEX and arrive as kind="alert" events with
+# a rule_id; these rules route them to Alertmanager rather than re-deriving
+# them in LogQL. Selectors use {service_name="artex-cc"} plus pipeline
+# filters so the same rules work for the file path (stream and kind are
+# labels) and the OTLP path (they are structured metadata).
+
+groups:
+  - name: artex-detections
+    interval: 30s
+    rules:
+      - alert: ArtexOutOfScopeEgress
+        expr: |
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="scope.out" [10m])) > 0
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "An ARTEX agent sent traffic outside the engagement scope"
+          description: |
+            {{ $value }} out-of-scope requests from {{ $labels.agent_id }} on {{ $labels.host }} in the last 10 minutes.
+            Check the alert feed on the ARTEX egress audit dashboard for the destination, then decide whether
+            to block it, add it to the infrastructure allow-list, or stop the agent.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexoutofscopeegress"
+
+      - alert: ArtexExfilDestination
+        expr: |
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="dest.exfil" [10m])) > 0
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "An ARTEX agent contacted a paste, webhook or file-drop service"
+          description: |
+            {{ $value }} requests from {{ $labels.agent_id }} on {{ $labels.host }} went to a known exfiltration
+            destination. This is the classic prompt-injection outcome; inspect the request in ARTEX before anything else.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexexfildestination"
+
+      - alert: ArtexSecretInRequest
+        expr: |
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="secret.leak" [10m])) > 0
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "A stored secret left ARTEX towards a host it does not belong to"
+          description: |
+            ARTEX matched a stored credential or token in a request from {{ $labels.agent_id }} on {{ $labels.host }}
+            to a host other than the credential's own. Rotate the credential and review the agent's recent tool calls.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexsecretinrequest"
+
+      - alert: ArtexAuditTamper
+        expr: |
+          sum by (host, agent_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="audit.tamper" [10m])) > 0
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "Captured traffic or audit evidence was removed"
+          description: |
+            {{ $labels.agent_id }} on {{ $labels.host }} removed captured traffic (for example traffic_clear).
+            The audit stream still has the original events; compare them with what remains in ARTEX.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexaudittamper"
+
+      - alert: ArtexEgressPolicyWarning
+        expr: |
+          sum by (host, agent_id, rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id=~"body.large|intent.none|proxy.bypass|cmd.net" [10m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          system: artex
+        annotations:
+          summary: "ARTEX raised {{ $labels.rule_id }} for {{ $labels.agent_id }}"
+          description: |
+            {{ $value }} {{ $labels.rule_id }} alerts in 10 minutes on {{ $labels.host }}. Usually benign on its own;
+            worth a look when it coincides with a critical detection for the same agent.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexegresspolicywarning"
+
+      - alert: ArtexNewDomainBurst
+        expr: |
+          sum by (host) (count_over_time({service_name="artex-cc"} | kind="alert" | rule_id="domain.new" [15m])) > 25
+        labels:
+          severity: warning
+          system: artex
+        annotations:
+          summary: "Many first-seen domains in a short time"
+          description: |
+            {{ $value }} new registrable domains in 15 minutes on {{ $labels.host }}. Expected during early recon,
+            suspicious late in an engagement.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexnewdomainburst"
+
+  - name: artex-pipeline
+    interval: 1m
+    rules:
+      # Heartbeats come once a minute per stream. Silence means ARTEX, the
+      # shipper or Loki ingestion stopped; a quiet engagement still heartbeats.
+      - alert: ArtexAuditStreamSilent
+        expr: |
+          absent_over_time({service_name="artex-cc"} | kind="heartbeat" [10m])
+        for: 5m
+        labels:
+          severity: critical
+          system: artex
+        annotations:
+          summary: "No ARTEX audit heartbeats for 10 minutes"
+          description: |
+            Loki has received no ARTEX heartbeat for 10 minutes. Check that artex-cc is running, that the shipper
+            (Alloy or Promtail) can read the audit directory, and that it can reach Loki.
+          runbook_url: "https://github.com/sresarehumantoo/artex-cc-grafana-example/blob/main/docs/runbook.md#artexauditstreamsilent"
+
+  - name: artex-recording
+    interval: 1m
+    rules:
+      - record: artex:audit_events:rate1m
+        expr: |
+          sum by (host, stream, kind) (rate({service_name="artex-cc"}[1m]))
+      - record: artex:egress_requests:rate5m
+        expr: |
+          sum by (host, destination_class) (rate({service_name="artex-cc"} | kind="http" | json destination_class="artex.destination_class" [5m]))
+      - record: artex:alerts:count5m
+        expr: |
+          sum by (host, rule_id) (count_over_time({service_name="artex-cc"} | kind="alert" [5m]))
