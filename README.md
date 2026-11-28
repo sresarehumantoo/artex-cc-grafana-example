@@ -1,9 +1,14 @@
 # ARTEX audit stream in Grafana
 
-An example of shipping the [ARTEX](https://github.com/sresarehumantoo/ARTEX-CC)
+An example of shipping the [ARTEX-CC](https://github.com/sresarehumantoo/ARTEX-CC)
 audit stream into Grafana Loki and Prometheus: an Alloy pipeline (and a Promtail
 equivalent), four dashboards, Loki and Prometheus alert rules, and a standalone
-compose stack for trying it without a monitoring setup of your own.
+compose stack for trying it without a monitoring setup of your own. ARTEX-CC's
+documentation is at [artex-cc.com](https://artex-cc.com).
+
+This is a community example integration. It is not affiliated with or endorsed
+by Grafana Labs; Grafana, Loki, Alloy and Promtail are their projects, used here
+through their public images.
 
 ARTEX itself stays vendor neutral: it writes JSON lines files (and later OTLP
 and a `/metrics` endpoint). Everything Grafana-specific lives here.
