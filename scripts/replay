@@ -69,7 +69,11 @@ class Metrics:
         self.values = {}
         self.hist = {}
         self.rng = random.Random(7)
+        self.history = {}
         self.inc("build_info", {"service_version": "0.9.0", "artex_schema_version": a.SCHEMA_VERSION}, 1)
+        # Series start at zero so the first increase is visible to rate() and increase().
+        for rule, (_, level) in a.RULES.items():
+            self.inc("egress_alerts", {"rule_id": rule, "severity_text": "WARN" if level == "warning" else level.upper()}, 0)
         for s in a.STREAMS:
             self.inc("audit_dropped", {"artex_stream": s, "error_type": "queue_full"}, 0)
             self.inc("audit_write_errors", {"artex_stream": s}, 0)
@@ -151,27 +155,51 @@ class Metrics:
         if r.random() < 0.02:
             self.inc("export_records", {"artex_exporter": "otlp", "event_outcome": "failure"}, r.randint(1, 30))
 
-    def render(self):
-        out = []
+    def samples(self):
+        """Yield (family, kind, sample name, label pairs, value) in exposition order."""
         with self.lock:
             values = dict(self.values)
             hist = {k: (list(v[0]), v[1], v[2]) for k, v in self.hist.items()}
-        for key, (_, kind, unit, name, _, help_) in mn.METRICS.items():
-            out.append(f"# HELP {name} {help_}")
-            ptype = {"counter": "counter", "histogram": "histogram"}.get(kind, "gauge")
-            out.append(f"# TYPE {name} {ptype}")
+        for key, (_, kind, unit, name, _, _) in mn.METRICS.items():
             for (k, lbl), v in sorted(values.items()):
                 if k == key:
-                    out.append(f"{name}{_labels(lbl)} {v}")
+                    yield name, kind, name, lbl, v
             for (k, lbl), (counts, n, total) in sorted(hist.items()):
                 if k != key:
                     continue
                 for b, c in zip(mn.BUCKETS[unit], counts):
-                    out.append(f"{name}_bucket{_labels(lbl + (('le', str(b)),))} {c}")
-                out.append(f"{name}_bucket{_labels(lbl + (('le', '+Inf'),))} {n}")
-                out.append(f"{name}_sum{_labels(lbl)} {total}")
-                out.append(f"{name}_count{_labels(lbl)} {n}")
+                    yield name, kind, name + "_bucket", lbl + (("le", str(b)),), c
+                yield name, kind, name + "_bucket", lbl + (("le", "+Inf"),), n
+                yield name, kind, name + "_sum", lbl, total
+                yield name, kind, name + "_count", lbl, n
+
+    def render(self):
+        out = []
+        seen = set()
+        for family, kind, sample, lbl, v in self.samples():
+            if family not in seen:
+                seen.add(family)
+                key = next(k for k, m in mn.METRICS.items() if m[3] == family)
+                out.append(f"# HELP {family} {mn.METRICS[key][5]}")
+                out.append(f"# TYPE {family} {kind if kind in ('counter', 'histogram') else 'gauge'}")
+            out.append(f"{sample}{_labels(lbl)} {v}")
         return "\n".join(out) + "\n"
+
+    def snapshot(self, ts, extra):
+        """Keep a timestamped copy of every sample for a Prometheus backfill."""
+        stamp = ts.timestamp()
+        for _, _, sample, lbl, v in self.samples():
+            self.history.setdefault(sample, []).append((tuple(sorted(lbl + extra)), stamp, v))
+
+    def write_openmetrics(self, path):
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            for sample, rows in self.history.items():
+                f.write(f"# TYPE {sample} unknown\n")
+                for lbl, stamp, v in sorted(rows):
+                    f.write(f"{sample}{_labels(lbl)} {v} {stamp:.3f}\n")
+            f.write("# EOF\n")
+        os.rename(tmp, path)
 
 
 def _labels(pairs):
@@ -237,6 +265,9 @@ class Synth:
         self.start = start
         self.next_hb = start
         self.t = start
+        self.snap_every = None
+        self.next_snap = start
+        self.snap_labels = ()
 
     def run_until(self, t1):
         n = 0
@@ -246,6 +277,9 @@ class Synth:
                     self.writer.write(s, a.heartbeat_event(
                         self.em, self.next_hb, s, uptime_s=int((self.next_hb - self.start).total_seconds())))
                 self.next_hb += timedelta(seconds=60)
+            while self.snap_every and self.next_snap <= self.t:
+                self.writer.metrics.snapshot(self.next_snap, self.snap_labels)
+                self.next_snap += self.snap_every
             for s, ev in self.wl.turn(self.t):
                 self.writer.write(s, ev)
                 n += 1
@@ -264,11 +298,25 @@ def main():
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--metrics", help="listen address for /metrics, for example :9464")
     p.add_argument("--rotate-bytes", type=int, default=0)
+    p.add_argument("--metrics-backfill", metavar="PATH",
+                   help="write the metrics of the --backfill period as OpenMetrics, for promtool tsdb create-blocks-from")
+    p.add_argument("--metrics-labels", default="job=artex,instance=replay:9464",
+                   help="labels the scraping Prometheus adds, applied to the backfilled samples")
+    p.add_argument("--start-delay", type=float, default=0,
+                   help="seconds to serve zeroed metrics before writing, so a scraper sees counters start")
+    p.add_argument("--resume", action="store_true",
+                   help="skip --fixtures and --backfill when the audit directory already has events")
     args = p.parse_args()
 
+    active = os.path.join(args.out, "egress.jsonl")
+    if args.resume and os.path.exists(active) and os.path.getsize(active) > 0:
+        print("resume: audit files exist, skipping fixtures and backfill", flush=True)
+        args.fixtures = None
+        args.backfill = None
     writer = Writer(args.out, args.rotate_bytes)
     if args.metrics:
         serve_metrics(args.metrics, writer.metrics)
+    time.sleep(args.start_delay)
     now = a.now()
     if args.fixtures:
         n = replay_fixtures(writer, args.fixtures, now - (args.backfill or timedelta(0)))
@@ -276,8 +324,15 @@ def main():
 
     synth = Synth(writer, args.rate, args.seed, now - (args.backfill or timedelta(0)))
     if args.backfill:
+        if args.metrics_backfill:
+            synth.snap_every = timedelta(seconds=30)
+            synth.snap_labels = tuple(tuple(kv.split("=", 1)) for kv in args.metrics_labels.split(","))
         n = synth.run_until(now)
         print(f"backfill: wrote {n} events over {args.backfill}", flush=True)
+        if args.metrics_backfill:
+            synth.snap_every = None
+            writer.metrics.write_openmetrics(args.metrics_backfill)
+            print(f"backfill: wrote metrics history to {args.metrics_backfill}", flush=True)
     if not args.live:
         if args.metrics:
             signal.sigwait({signal.SIGINT, signal.SIGTERM})

@@ -174,12 +174,12 @@ class Workload:
         for _ in range(burst):
             t += timedelta(milliseconds=rng.randint(10, 400))
             roll = rng.random()
-            if roll < 0.88:
+            if roll < 0.885:
                 scheme, host, port = rng.choice(TARGETS)
                 method, path, template = rng.choice(PATHS)
                 ev = self.http(t, ctx, scheme, host, port, _fill(rng, path), template, "target",
                                method=method)
-            elif roll < 0.99:
+            elif roll < 0.995:
                 scheme, host, port, path = rng.choice(INFRA)
                 ev = self.http(t, ctx, scheme, host, port, _fill(rng, path), path, "infra",
                                status=200, ua="python-requests/2.32.4")
@@ -194,7 +194,7 @@ class Workload:
                     self.em, t, ctx, rule_id="scope.out",
                     reason=f"{ev['server']['address']} is not in the scope of {TASK_ID}", cause=ev)))
 
-        if rng.random() < 0.04:
+        if rng.random() < 0.015:
             t += timedelta(milliseconds=rng.randint(10, 400))
             host = rng.choice(["login.example.com", "203.0.113.44"])
             out.append(("egress", a.tunnel_event(
