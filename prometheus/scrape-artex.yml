@@ -1,0 +1,13 @@
+# Add this job to an existing prometheus.yml to scrape ARTEX's /metrics.
+# ARTEX's metrics listener is loopback-only by default; bind it to an address
+# your Prometheus can reach, and set a bearer token if it leaves the host.
+scrape_configs:
+  - job_name: artex
+    scheme: http
+    metrics_path: /metrics
+    # authorization:
+    #   credentials_file: /etc/prometheus/artex-metrics-token
+    static_configs:
+      - targets: ["artex.example.internal:9464"]
+        labels:
+          environment: lab

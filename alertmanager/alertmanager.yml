@@ -1,0 +1,19 @@
+# Alertmanager for the standalone example. Alerts are visible in the
+# Alertmanager UI and in Grafana; nothing is sent anywhere until you add a
+# receiver. Uncomment the webhook receiver and route to try one.
+route:
+  receiver: "null"
+  group_by: [alertname, rule_id, agent_id]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  # routes:
+  #   - matchers: [system="artex", severity="critical"]
+  #     receiver: webhook
+
+receivers:
+  - name: "null"
+  # - name: webhook
+  #   webhook_configs:
+  #     - url: http://receiver.example.internal:8080/alerts
+  #       send_resolved: true
