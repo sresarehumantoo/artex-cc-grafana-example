@@ -6,7 +6,8 @@ What to do when an ARTEX alert from this repo fires. The rules live in
 
 ## ArtexOutOfScopeEgress
 
-An agent reached a host outside the engagement scope. Open the **ARTEX egress
+An agent reached a host outside the engagement scope (ARTEX rates `scope.out`
+`warning` by default, so this does not page). Open the **ARTEX egress
 audit** dashboard, find the request in the alert feed, and expand it for
 `artex_task_id`, `agent_id` and `session_id`. Then:
 
@@ -31,15 +32,25 @@ way as for an exfiltration alert.
 
 ## ArtexAuditTamper
 
-Captured traffic was removed, for example with `traffic_clear`. The audit
+Captured traffic was removed, for example with `traffic_clear`. The alert is
+in the `agent` stream, next to the tool call that caused it. The audit
 stream still holds the original events, so compare what Loki has for the
 same period with what remains in ARTEX, and find out which agent called the
 tool and why.
 
-## ArtexEgressPolicyWarning
+## ArtexHighSeverityDetection
 
-`body.large`, `intent.none`, `proxy.bypass` or `cmd.net`. Each is often
-benign on its own. Look for a critical alert for the same agent around the
+A detector without an alert of its own fired at `high` or `critical`: usually
+`proxy.bypass` (a command that disables or avoids the proxy) or `cmd.net` with
+a DNS exfiltration shape, or any detector that correlation raised. Open the
+alert in the feed on the **ARTEX agent activity** or **ARTEX egress audit**
+dashboard, read `body` for the reason, and treat it like an exfiltration
+alert: stop the agent and look at what preceded it.
+
+## ArtexDetectionWarning
+
+A `warning` detection such as `body.large` or `cmd.net`. Each is often benign
+on its own. Look for a high or critical alert for the same agent around the
 same time; if there is none, note it and move on.
 
 ## ArtexNewDomainBurst
@@ -49,8 +60,9 @@ worth a look late in an engagement when the target set should be stable.
 
 ## ArtexAuditStreamSilent
 
-No heartbeat reached Loki for 10 minutes. Check, in order: ARTEX is running;
-the audit files under `<data>/audit/` are still growing; the shipper (Alloy or
+At least one of the three streams sent no heartbeat to Loki for 10 minutes.
+Check, in order: ARTEX is running; `target.jsonl`, `agent.jsonl` and
+`anthropic.jsonl` under `<data>/audit/` are still growing; the shipper (Alloy or
 Promtail) can read them and is not reporting errors; the shipper can reach
 Loki.
 
@@ -61,8 +73,9 @@ metrics listener is bound to loopback while Prometheus runs elsewhere.
 
 ## ArtexCriticalDetection
 
-The metrics view of the critical Loki alerts above, for setups that alert
-from Prometheus only. Handle it as the matching `rule_id` above.
+The metrics view of the high and critical Loki alerts above, for setups that
+alert from Prometheus only. Handle it as the matching `security_rule_name`
+above.
 
 ## ArtexAuditDropping
 
